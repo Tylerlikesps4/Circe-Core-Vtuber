@@ -203,6 +203,19 @@ export class VtubeStudioDriver {
     this.setState("disconnected");
   }
 
+  /**
+   * Inject one parameter value (e.g. the mouth from the playback envelope).
+   * Fire-and-forget; silently skipped while not authenticated.
+   */
+  setParameter(id: string, value: number, weight = 1): void {
+    if (this.state !== "ready") return;
+    void this.send("InjectParameterDataRequest", {
+      faceFound: false,
+      mode: "set",
+      parameterValues: [{ id, value: Math.min(1, Math.max(0, value)), weight }],
+    }).catch(() => undefined);
+  }
+
   /** Route a parsed animation cue to the mapped VTS hotkey or expression. */
   handleCue(cue: AnimationCue): void {
     const target = this.targetFor(cue.expression);

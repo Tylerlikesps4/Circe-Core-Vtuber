@@ -316,3 +316,20 @@ test("polls the face tracker when enabled", async () => {
 
   driver.stop();
 });
+
+test("setParameter injects a clamped parameter value once ready (skipped before)", async () => {
+  const bus = new EventBus();
+  const fake = new FakeSocket("ws://127.0.0.1:8001");
+  const driver = new VtubeStudioDriver(bus, { authToken: "secret", wsFactory: () => fake });
+  driver.setParameter("MouthOpen", 0.5);
+  driver.start();
+  await authenticate(fake, driver);
+  fake.respond(fake.last(), { availableHotkeys: [] });
+  await tick();
+  driver.setParameter("MouthOpen", 1.7);
+  const inject = fake.last();
+  assert.equal(inject.messageType, "InjectParameterDataRequest");
+  assert.deepEqual(inject.data?.parameterValues, [{ id: "MouthOpen", value: 1, weight: 1 }]);
+  assert.equal(fake.sent.filter((s) => s.includes("InjectParameterDataRequest")).length, 1);
+  driver.stop();
+});
