@@ -613,6 +613,17 @@ was not shown, is dropped. Stored memories look like
 `Bob asked about Malenia [src: #7]` and carry the `recap` + `evidence` tags.
 `CIRCE_RECAP=1` still controls whether a recap is written on shutdown.
 
+### Decision log (`src/decisions.ts`, `GET /decisions`)
+
+Whenever she acts unprompted, the reason is recorded in plain words: the
+autopilot speaking up (direct question / chat piled up / chat went quiet, with
+who), goals activating, advancing, or completing, and later the latency budget,
+fallback ladder, and OBS bridge. Each entry is a `decision` bus event and lives
+in a 50-entry ring buffer at `GET /decisions?limit=N`; the dashboard shows the
+latest in a **Why she acted** card next to the mana meter. Always on (it only
+observes). The stream feed also gained a small `routes` hook that optional
+features use to add their own JSON endpoints.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

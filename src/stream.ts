@@ -9,6 +9,7 @@ import type { GoalTracker } from "./goals.js";
 import type { ViewerRegistry, ViewerTier } from "./viewers.js";
 import type { VoiceChatStatus } from "./voicechat.js";
 import { dashboardHtml } from "./dashboard.js";
+import type { Decision } from "./decisions.js";
 import { classifyMarker } from "./expression.js";
 
 export interface ChatMessage {
@@ -64,6 +65,22 @@ export interface StreamFeedOptions {
   onTts?: (text: string, voice?: string) => Promise<TtsAudio>;
   /** Max characters accepted by POST /tts (default 1000). */
   maxTtsChars?: number;
+  /** Decision log: enables GET /decisions (why she acted unprompted). */
+  decisions?: (limit?: number) => Decision[];
+  /**
+   * Extra JSON routes registered by optional features (latency, napkin, OBS…).
+   * POST bodies are parsed as JSON; GET handlers receive the query string.
+   */
+  routes?: ExtraRoute[];
+}
+
+export interface ExtraRoute {
+  method: "GET" | "POST";
+  path: string;
+  handle: (
+    body: Record<string, unknown>,
+    query: URLSearchParams,
+  ) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown };
 }
 
 export type TtsAudio = { audio: Buffer; contentType: string } | { error: string; status?: number };
@@ -146,6 +163,8 @@ export class StreamContextFeed {
   private readonly onDuet: ((topic: string, opts: DuetRequestOptions) => Promise<unknown>) | null;
   private readonly onTts: ((text: string, voice?: string) => Promise<TtsAudio>) | null;
   private readonly maxTtsChars: number;
+  private readonly decisions: ((limit?: number) => Decision[]) | null;
+  private readonly routes: ExtraRoute[];
   private params: Record<string, number> = {};
   private face: Record<string, unknown> | null = null;
 
@@ -168,6 +187,8 @@ export class StreamContextFeed {
     this.onDuet = options.onDuet ?? null;
     this.onTts = options.onTts ?? null;
     this.maxTtsChars = options.maxTtsChars ?? 1000;
+    this.decisions = options.decisions ?? null;
+    this.routes = options.routes ?? [];
     this.bus.on((event) => this.broadcast(event));
     this.bus.on((event) => {
       if (event.type === "vtube-param" && typeof event.name === "string") {
@@ -384,6 +405,36 @@ export class StreamContextFeed {
       this.sendJson(res, 200, { ok: true, viewer });
     } else if (method === "GET" && path === "/events") {
       this.handleEvents(req, res);
+    } else if (method === "GET" && path === "/decisions") {
+      if (!this.decisions) {
+        this.sendJson(res, 404, { ok: false, error: "decision log disabled" });
+      } else {
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50));
+        this.sendJson(res, 200, { ok: true, decisions: this.decisions(limit) });
+      }
+    } else if (this.routes.some((r) => r.method === method && r.path === path)) {
+      const route = this.routes.find((r) => r.method === method && r.path === path)!;
+      let data: Record<string, unknown> = {};
+      if (method === "POST") {
+        let raw: string;
+        try {
+          raw = await this.readBody(req);
+        } catch (err) {
+          this.sendJson(res, 413, { ok: false, error: (err as Error).message });
+          return;
+        }
+        if (raw.trim()) {
+          try {
+            const parsed = JSON.parse(raw) as unknown;
+            data = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+          } catch {
+            this.sendJson(res, 400, { ok: false, error: "invalid JSON" });
+            return;
+          }
+        }
+      }
+      const out = await route.handle(data, url.searchParams);
+      this.sendJson(res, out.status, out.body);
     } else if (method === "GET" && path === "/voicechat") {
       const status = this.voiceChat?.();
       if (!status) {

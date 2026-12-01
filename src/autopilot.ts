@@ -163,7 +163,7 @@ export class Autopilot {
         ? "batch"
         : "idle";
     this.direct = false;
-    this.bus.emit("autopilot-fire", { reason, messages: messages.length });
+    this.bus.emit("autopilot-fire", { reason, messages: messages.length, users: messages.map((m) => m.user) });
 
     this.replying = true;
     this.lastFireAt = now;

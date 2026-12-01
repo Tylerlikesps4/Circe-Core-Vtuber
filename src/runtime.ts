@@ -27,6 +27,8 @@ import { sessionRecap, SessionDigest, RecapResult, RECAP_TAG, evidenceRecap, EVI
 import { estimateSpeechMs, wavDurationMs } from "./lipsync.js";
 import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
 import { InvariantMonitor } from "./invariants.js";
+import { DecisionLog } from "./decisions.js";
+import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
   tts?: TtsOptions;
@@ -203,13 +205,18 @@ export class CirceRuntime {
   readonly emotion: EmotionTracker;
   readonly speechCritic: SpeechCritic | null;
   readonly invariants: InvariantMonitor | null;
+  /** Why she acted unprompted (autopilot, goals, ...); GET /decisions + dashboard. */
+  readonly decisions: DecisionLog;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
+  /** Extra HTTP routes registered by optional features (shared with the stream feed). */
+  private readonly routes: ExtraRoute[] = [];
   private activePersona?: Persona;
 
   constructor(options: CirceRuntimeOptions = {}) {
     this.logFile = options.logFile ?? "logs/circe-events.jsonl";
     this.bus = new EventBus({ logFile: this.logFile });
+    this.decisions = new DecisionLog(this.bus);
     this.mana = new ManaPool(options.mana ?? {});
     this.memory = new EpisodicMemory(options.memory ?? {});
     this.streamDefault = options.stream ?? false;
@@ -279,6 +286,8 @@ export class CirceRuntime {
       goals: this.goals,
       viewers: this.viewers,
       voiceChat: this.voiceChat ? () => this.voiceChat?.status ?? null : undefined,
+      decisions: (limit) => this.decisions.list(limit),
+      routes: this.routes,
       onReply: (text) => this.processReply(text),
       onRecap: () => this.recap({ store: true }),
       onGoalAdvance: (reason) => this.advanceGoalStep(reason),
