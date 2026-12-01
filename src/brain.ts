@@ -165,6 +165,23 @@ export class CirceBrain {
     return (prompt ?? DEFAULT_PERSONA.systemPrompt).trim();
   }
 
+  private tokenBudget?: number;
+
+  /** Current max_tokens per completion (latency budget may lower it). */
+  maxTokens(): number {
+    return this.tokenBudget ?? this.options.maxTokens ?? 256;
+  }
+
+  /** Configured max_tokens before any latency shrink. */
+  baseMaxTokens(): number {
+    return this.options.maxTokens ?? 256;
+  }
+
+  /** Override max_tokens for subsequent calls (latency budget). */
+  setMaxTokens(tokens: number): void {
+    this.tokenBudget = Math.max(1, Math.floor(tokens));
+  }
+
   /** The system prompt the next turn would use (persona, then option, then default). */
   effectiveSystemPrompt(persona?: Persona): string {
     return this.systemPrompt(persona);
@@ -352,7 +369,7 @@ export class CirceBrain {
           model: llm.model,
           messages,
           temperature: this.options.temperature ?? 0.8,
-          max_tokens: this.options.maxTokens ?? 256,
+          max_tokens: this.maxTokens(),
           stream: false,
         }),
         signal: controller.signal,
@@ -399,7 +416,7 @@ export class CirceBrain {
           model: llm.model,
           messages,
           temperature: this.options.temperature ?? 0.8,
-          max_tokens: this.options.maxTokens ?? 256,
+          max_tokens: this.maxTokens(),
           stream: true,
         }),
         signal: controller.signal,

@@ -642,6 +642,19 @@ rejection is fed back to the model. A `shield` bus event records each hit.
 - `CIRCE_SHIELD_SLURS_FILE=path` — newline list of words (no list ships with the
   repo); matching messages are blocked (light leetspeak folding).
 
+### Latency metrics + budget (`src/latency.ts`, `GET /latency`)
+
+Every brain turn is timed through four marks: chat received → brain request →
+first sentence ready → first audio done (streaming replies mark the first
+streamed sentence). Rolling p50/p95 over the last 50 turns appear on the
+dashboard in a **Latency** card next to the mana meter and at `GET /latency`;
+each turn emits a `latency` event. Measurement is always on.
+
+`CIRCE_LATENCY_AUTOSHRINK=1` enforces the budget (`CIRCE_LATENCY_BUDGET_MS`,
+default 4000): once p95 (≥5 turns) is over budget the brain's `max_tokens` is
+cut by 25% (floor 64); while p95 sits under half the budget it creeps back
+toward the configured value. Each change is written to the decision log.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

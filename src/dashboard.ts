@@ -51,6 +51,11 @@ export function dashboardHtml(): string {
   </section>
 
   <section class="card">
+    <h2>Latency</h2>
+    <div id="latency" class="hint">no timed turns yet</div>
+  </section>
+
+  <section class="card">
     <h2>Why she acted</h2>
     <div id="decisions" class="chat hint">no unprompted actions yet</div>
   </section>
@@ -336,6 +341,25 @@ export function dashboardHtml(): string {
       line.appendChild(document.createTextNode(d.action + " — " + d.reason));
       host.appendChild(line);
     });
+  }
+
+  function renderLatency(l) {
+    if (!l || !l.count) return;
+    var host = $("latency");
+    host.className = "";
+    host.innerHTML = "";
+    host.appendChild(row("chat → audio", l.total.p50 + " / " + l.total.p95 + " ms (p50 / p95)"));
+    host.appendChild(row("chat → brain", l.chatToBrain.p50 + " / " + l.chatToBrain.p95 + " ms"));
+    host.appendChild(row("brain → 1st sentence", l.brainToFirstSentence.p50 + " / " + l.brainToFirstSentence.p95 + " ms"));
+    host.appendChild(row("1st sentence → audio", l.firstSentenceToAudio.p50 + " / " + l.firstSentenceToAudio.p95 + " ms"));
+    host.appendChild(row("Budget", l.budgetMs + " ms" + (l.overBudget ? " — OVER" : "") + (l.maxTokens ? " · " + l.maxTokens + " tokens" : "")));
+  }
+
+  function loadLatency() {
+    fetch("/latency")
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.ok) renderLatency(d); })
+      .catch(function () {});
   }
 
   function loadDecisions() {
@@ -631,6 +655,9 @@ export function dashboardHtml(): string {
     if (event.type === "decision") {
       loadDecisions();
     }
+    if (event.type === "latency") {
+      loadLatency();
+    }
     if (event.type === "viewer-update") {
       fetch("/viewers?sort=messages&limit=15")
         .then(function (r) { return r.json(); })
@@ -664,6 +691,7 @@ export function dashboardHtml(): string {
 
   refresh();
   loadDecisions();
+  loadLatency();
   setInterval(refresh, 5000);
 })();
 </script>

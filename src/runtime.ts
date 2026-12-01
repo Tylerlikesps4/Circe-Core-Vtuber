@@ -30,6 +30,7 @@ import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
 import { InvariantMonitor } from "./invariants.js";
 import { DecisionLog } from "./decisions.js";
 import { Shield, ShieldOptions } from "./shield.js";
+import { LatencyOptions, LatencyTracker, LatencyTurn } from "./latency.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -153,6 +154,12 @@ export interface CirceRuntimeOptions {
    * off-schema tool calls. `true` uses defaults.
    */
   shield?: ShieldOptions | boolean;
+  /**
+   * Latency metrics: chat → brain → first sentence → audio, rolling p50/p95
+   * (always measured). `autoShrink` lowers the brain's token budget while p95
+   * is over `budgetMs` (default 4000).
+   */
+  latency?: LatencyOptions;
 }
 
 export interface ProcessedReply {
@@ -216,6 +223,7 @@ export class CirceRuntime {
   /** Why she acted unprompted (autopilot, goals, ...); GET /decisions + dashboard. */
   readonly decisions: DecisionLog;
   readonly shield: Shield | null;
+  readonly latency: LatencyTracker;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -227,6 +235,7 @@ export class CirceRuntime {
     this.bus = new EventBus({ logFile: this.logFile });
     this.decisions = new DecisionLog(this.bus);
     this.shield = options.shield ? new Shield(options.shield === true ? {} : options.shield) : null;
+    this.latency = new LatencyTracker(options.latency ?? {});
     this.mana = new ManaPool(options.mana ?? {});
     this.memory = new EpisodicMemory(options.memory ?? {});
     this.streamDefault = options.stream ?? false;
@@ -319,6 +328,14 @@ export class CirceRuntime {
               }),
           }
         : {}),
+    });
+    this.routes.push({
+      method: "GET",
+      path: "/latency",
+      handle: () => ({
+        status: 200,
+        body: { ok: true, ...this.latency.snapshot(), maxTokens: this.brain?.maxTokens() ?? null },
+      }),
     });
     this.vtube = options.vtube ? new VtubeStudioDriver(this.bus, options.vtube) : null;
     this.tools =
@@ -555,12 +572,14 @@ export class CirceRuntime {
       opts.stream === undefined
         ? this.streamDefault && opts.reflect !== true && opts.tools !== true
         : opts.stream;
+    const receivedAt = Date.now();
     const viewer = user ? this.viewers.get(user) : null;
     const persona =
       opts.persona ??
       (viewer?.personaId ? resolvePersona(viewer.personaId) : undefined) ??
       (user ? this.viewerPersonas[user] : undefined);
-    if (wantStream) return this.chatStream(userMessage, persona, user);
+    if (wantStream) return this.chatStream(userMessage, persona, user, receivedAt);
+    const turn = this.latency.begin(false, receivedAt);
 
     const context = [
       this.contextPrompt(),
@@ -573,6 +592,7 @@ export class CirceRuntime {
       .filter(Boolean)
       .join("\n\n");
     let answer: string;
+    turn.mark("brain");
     if (opts.tools) {
       if (!this.tools) throw new Error("tools not enabled");
       answer = await this.brain.askWithTools(userMessage, context, {
@@ -596,7 +616,10 @@ export class CirceRuntime {
       });
     }
     if (this.speechCritic) answer = await this.gateReply(answer, userMessage, context, persona);
+    turn.mark("firstSentence");
     const processed = await this.processReply(answer);
+    turn.mark("audio");
+    this.finishTurn(turn);
     const turnResult = this.goals.recordTurn();
     if (turnResult.autoAdvanced) {
       this.bus.emit("goal-step", {
@@ -608,6 +631,26 @@ export class CirceRuntime {
       });
     }
     return { answer, processed };
+  }
+
+  /** Close a timed turn: emit `latency`, and apply the token budget when enabled. */
+  private finishTurn(turn: LatencyTurn): void {
+    const sample = turn.end();
+    const snapshot = this.latency.snapshot();
+    this.bus.emit("latency", { ...sample, p50: snapshot.total.p50, p95: snapshot.total.p95, budgetMs: snapshot.budgetMs });
+    if (!this.brain) return;
+    const current = this.brain.maxTokens();
+    const next = this.latency.adjust(current, this.brain.baseMaxTokens());
+    if (next === null) return;
+    this.brain.setMaxTokens(next);
+    this.decisions.record({
+      actor: "latency",
+      action: `${next < current ? "shrank" : "restored"} token budget ${current} → ${next}`,
+      reason:
+        next < current
+          ? `p95 ${snapshot.total.p95}ms is over the ${snapshot.budgetMs}ms budget`
+          : `p95 ${snapshot.total.p95}ms is well under the ${snapshot.budgetMs}ms budget`,
+    });
   }
 
   /** Run a finished brain reply past the speech critic (regenerate once, or a safe line). */
@@ -636,8 +679,9 @@ export class CirceRuntime {
    * fires animation cues the moment their markers close, and emits
    * `stream-start` / per-sentence `speech` / `stream-end` events.
    */
-  async chatStream(userMessage: string, persona?: Persona, user?: string): Promise<ChatReply> {
+  async chatStream(userMessage: string, persona?: Persona, user?: string, receivedAt = Date.now()): Promise<ChatReply> {
     if (!this.brain) throw new Error("brain not configured");
+    const turn = this.latency.begin(true, receivedAt);
     const context = [
       this.contextPrompt(),
       await this.manaPrompt(),
@@ -650,6 +694,7 @@ export class CirceRuntime {
       .join("\n\n");
 
     this.bus.emit("stream-start", {});
+    turn.mark("brain");
     const speaker = new StreamingSpeech({
       speak: async (raw) => {
         const sentence = this.screenOut(raw);
@@ -667,6 +712,7 @@ export class CirceRuntime {
             return { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: "skipped by speech critic" };
           }
         }
+        turn.mark("firstSentence");
         const estimated = estimateSpeechMs(sentence, this.wpm);
         this.bus.emit("speech", { text: sentence, estimatedMs: estimated, streaming: true });
         this.bus.emit("lip-start", { text: sentence, estimatedMs: estimated, streaming: true });
@@ -679,6 +725,7 @@ export class CirceRuntime {
           streaming: true,
         });
         this.bus.emit("tts", { ...tts, streaming: true });
+        turn.mark("audio");
         return tts;
       },
       onCue: (cue) => this.bus.emit("expression", { ...cue }),
@@ -689,6 +736,7 @@ export class CirceRuntime {
       persona,
     });
     await speaker.flush();
+    this.finishTurn(turn);
     this.bus.emit("stream-end", { text: answer });
     const turnResult = this.goals.recordTurn();
     if (turnResult.autoAdvanced) {

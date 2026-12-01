@@ -89,6 +89,12 @@ const runtime = new CirceRuntime({
           ...(process.env.CIRCE_SHIELD_SLURS_FILE ? { slursFile: process.env.CIRCE_SHIELD_SLURS_FILE } : {}),
         }
       : undefined,
+  latency: {
+    autoShrink: process.env.CIRCE_LATENCY_AUTOSHRINK === "1",
+    ...(process.env.CIRCE_LATENCY_BUDGET_MS
+      ? { budgetMs: Math.max(250, Number(process.env.CIRCE_LATENCY_BUDGET_MS) || 4000) }
+      : {}),
+  },
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
