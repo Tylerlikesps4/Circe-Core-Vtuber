@@ -18,6 +18,11 @@ export interface VoiceChatOptions {
   ignore?: (user: string) => boolean;
   /** Delay between replies, in ms (default 12000). */
   minGapMs?: number;
+  /**
+   * Listen to `voice-turn` on the bus (default true). The runtime turns this
+   * off when input batching is on and feeds batched turns via `onTurn()`.
+   */
+  subscribe?: boolean;
 }
 
 export interface VoiceChatLine {
@@ -48,6 +53,7 @@ export class VoiceChat {
   ) {
     this.gapMs = options.minGapMs ?? 12_000;
     this.ignore = options.ignore;
+    if (options.subscribe === false) return;
     bus.on((event) => {
       if (event.type === "voice-turn") {
         const user = typeof event.speaker === "string" ? event.speaker : "Master";

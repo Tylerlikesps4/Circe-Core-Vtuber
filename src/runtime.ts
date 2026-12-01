@@ -1,5 +1,5 @@
 import { EventBus, readEventLog } from "./bus.js";
-import { parseReply, ParsedReply, AnimationCue } from "./expression.js";
+import { parseReply, ParsedReply, AnimationCue, classifyMarker } from "./expression.js";
 import { speak, audioContentType, TtsOptions, TtsResult } from "./tts.js";
 import { readFileSync } from "node:fs";
 import type { TtsAudio } from "./stream.js";
@@ -45,6 +45,19 @@ import { addCorrection, napkinPrompt } from "./napkin.js";
 import { Humanizer, HumanizerOptions } from "./humanizer.js";
 import { ObsBridge, ObsOptions } from "./obs.js";
 import type { ExtraRoute } from "./stream.js";
+import { ArbiterOptions, SpeechArbiter, SpeechSource, spokenPrefix } from "./arbiter.js";
+import { Batch, BatcherOptions, InputBatcher, bargeInNote, batchText } from "./batcher.js";
+import { SpeakableOptions, SpeakableState, splitShownSpoken, stripThoughts } from "./speakable.js";
+import { EnvelopeFollower, EnvelopeOptions, driveEnvelope, readWavPcm, rmsEnvelope } from "./envelope.js";
+import { Manneri, ManneriOptions, repeatFeedback } from "./manneri.js";
+
+/** Playback-driven lipsync settings (CIRCE_LIPSYNC_ENVELOPE). */
+export interface LipsyncEnvelopeOptions extends Omit<EnvelopeOptions, "now"> {
+  /** VTube Studio parameter to drive (default "MouthOpen"). */
+  param?: string;
+  /** Tick period for parameter injection, ms (default 20). */
+  intervalMs?: number;
+}
 
 export interface CirceRuntimeOptions {
   tts?: TtsOptions;
@@ -197,12 +210,43 @@ export interface CirceRuntimeOptions {
    * never switches while she is speaking (held until speech ends).
    */
   obs?: ObsOptions;
+  /**
+   * Speech arbiter: only one voice line plays at a time; autopilot / chat /
+   * duet / voice / system lines ask for the floor with a per-source policy
+   * (queue | drop_if_busy | interrupt) and priority. `true` uses defaults.
+   */
+  arbiter?: ArbiterOptions | boolean;
+  /**
+   * Input batching: voice turns and chat lines collect until a quiet gap
+   * (300 ms voice / 1500 ms chat) or a 4 s max wait; one batch = one turn.
+   */
+  batch?: BatcherOptions | boolean;
+  /**
+   * Barge-in: a real voice turn while she is speaking cuts the line off via
+   * the arbiter (created on demand) and tells the brain how far she got.
+   */
+  bargeIn?: boolean;
+  /**
+   * Shown vs spoken text: captions keep [tags], *actions*, (asides) and inner
+   * thoughts; TTS gets a cleaned, speakable line. `[tags]` also drive emotion.
+   */
+  speakable?: SpeakableOptions | boolean;
+  /** Drive the VTube Studio mouth from the RMS envelope of the WAV being played. */
+  lipsyncEnvelope?: LipsyncEnvelopeOptions | boolean;
+  /** Anti-repetition: [VARIETY] prompt nudge + one regeneration when a draft repeats her. */
+  antiRepeat?: ManneriOptions | boolean;
 }
 
 export interface ProcessedReply {
   speech: string;
   cues: ParsedReply["cues"];
   tts: TtsResult;
+  /** Caption text (only when the speakable split is on). */
+  display?: string;
+  /** The arbiter skipped this line (drop_if_busy while someone else spoke). */
+  dropped?: boolean;
+  /** The line was cut off mid-way (barge-in / interrupt). */
+  interrupted?: boolean;
 }
 
 export interface ChatReply {
@@ -270,6 +314,18 @@ export class CirceRuntime {
   private napkinBlock = "";
   readonly humanizer: Humanizer | null;
   readonly obs: ObsBridge | null;
+  /** Speech floor (CIRCE_ARBITER / CIRCE_BARGE_IN); null when off. */
+  readonly arbiter: SpeechArbiter | null;
+  /** Input batcher (CIRCE_BATCH); null when off. */
+  readonly batcher: InputBatcher | null;
+  private readonly bargeInEnabled: boolean;
+  /** Pending [INTERRUPTED] note for the next brain turn after a barge-in. */
+  private bargeNote = "";
+  private readonly speakableOptions: SpeakableOptions | null;
+  private readonly envelopeOptions: LipsyncEnvelopeOptions | null;
+  private stopEnvelope: (() => void) | null = null;
+  /** Anti-repetition tracker (CIRCE_ANTI_REPEAT); null when off. */
+  readonly manneri: Manneri | null;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -280,6 +336,38 @@ export class CirceRuntime {
     this.logFile = options.logFile ?? "logs/circe-events.jsonl";
     this.bus = new EventBus({ logFile: this.logFile });
     this.decisions = new DecisionLog(this.bus);
+    this.bargeInEnabled = options.bargeIn === true;
+    this.arbiter =
+      options.arbiter || this.bargeInEnabled
+        ? new SpeechArbiter({
+            ...(typeof options.arbiter === "object" ? options.arbiter : {}),
+            onChange: (event, detail) => {
+              if (typeof options.arbiter === "object") options.arbiter.onChange?.(event, detail);
+              if (event === "dropped" || event === "interrupted" || event === "queued" || event === "cleared") {
+                this.bus.emit("arbiter", { event, ...detail });
+              }
+              if (event === "dropped") {
+                this.decisions.record({
+                  actor: "arbiter",
+                  action: `skipped a ${String(detail.source)} line`,
+                  reason: `${String(detail.holder)} already had the floor`,
+                });
+              }
+            },
+          })
+        : null;
+    this.batcher = options.batch
+      ? new InputBatcher((batch) => this.onBatch(batch), options.batch === true ? {} : options.batch)
+      : null;
+    this.speakableOptions = options.speakable ? (options.speakable === true ? {} : options.speakable) : null;
+    this.envelopeOptions = options.lipsyncEnvelope
+      ? options.lipsyncEnvelope === true
+        ? {}
+        : options.lipsyncEnvelope
+      : null;
+    this.manneri = options.antiRepeat
+      ? new Manneri(options.antiRepeat === true ? {} : options.antiRepeat)
+      : null;
     this.shield = options.shield ? new Shield(options.shield === true ? {} : options.shield) : null;
     this.latency = new LatencyTracker(options.latency ?? {});
     this.fallback = options.fallback ?? null;
@@ -323,9 +411,9 @@ export class CirceRuntime {
       ? new VoiceChat(
           this.bus,
           async (line) => {
-            await this.direct(() => this.processReply(line.text));
+            await this.direct(() => this.processReply(line.text, "voice"));
           },
-          options.voiceChat,
+          { ...options.voiceChat, ...(this.batcher ? { subscribe: false } : {}) },
         )
       : null;
     this.brain = options.brain
@@ -346,9 +434,10 @@ export class CirceRuntime {
     this.speechCritic = options.speechCritic && this.brain ? new SpeechCritic(options.speechCritic) : null;
     this.autopilot =
       options.autopilot && this.brain
-        ? new Autopilot(this.bus, (prompt) => this.chat(prompt).then(() => undefined), {
+        ? new Autopilot(this.bus, (prompt) => this.chat(prompt, { source: "autopilot" }).then(() => undefined), {
             ...options.autopilot,
-            isBusy: () => this.directDepth > 0 || (options.autopilot?.isBusy?.() ?? false),
+            isBusy: () =>
+              this.directDepth > 0 || (this.arbiter?.busy ?? false) || (options.autopilot?.isBusy?.() ?? false),
           })
         : null;
     this.ttsOptions = { ...this.activePersona?.tts, ...options.tts };
@@ -410,6 +499,10 @@ export class CirceRuntime {
           },
         },
       );
+    }
+    if (this.arbiter) {
+      const arbiter = this.arbiter;
+      this.routes.push({ method: "GET", path: "/arbiter", handle: () => ({ status: 200, body: { ok: true, ...arbiter.state() } }) });
     }
     this.routes.push({
       method: "GET",
@@ -509,10 +602,13 @@ export class CirceRuntime {
         const user = typeof event.speaker === "string" ? event.speaker : "Master";
         const message = this.screen("voice", user, typeof event.text === "string" ? event.text : "") ?? "";
         if (message) {
+          this.bargeIn(user);
           this.stream.pushChat(user, message);
           this.autopilot?.note(user, message);
           // VoiceChat subscribes to voice-turn itself; enqueuing here too
-          // answered every spoken turn twice.
+          // answered every spoken turn twice. With batching on it does not
+          // subscribe and gets one combined turn per batch instead.
+          if (this.batcher && this.voiceChat) this.batcher.push("voice", user, message);
         }
       } else if (event.type === "chat") {
         const user = typeof event.user === "string" ? event.user : "anon";
@@ -562,15 +658,40 @@ export class CirceRuntime {
   /** Land one inbound chat line: context, autopilot, and viewer registry. */
   private ingest(user: string, message: string): void {
     if (message) this.stream.pushChat(user, message);
-    this.autopilot?.note(user, message);
+    if (this.batcher && this.autopilot && message) this.batcher.push("chat", user, message);
+    else this.autopilot?.note(user, message);
     const profile = this.viewers.recordMessage(user, message);
     this.bus.emit("viewer-update", { user: profile.user, profile });
   }
 
   /** TTS with the fallback ladder (backup engines, then a caption overlay). */
-  private async say(text: string, extra: Record<string, unknown> = {}): Promise<TtsResult> {
-    if (!this.fallback) return speak(text, this.ttsOptions);
-    const ladder = await speakWithFallback(text, this.ttsOptions, this.fallback.ttsBackups ?? []);
+  private async say(text: string, extra: Record<string, unknown> = {}, signal?: AbortSignal): Promise<TtsResult> {
+    const hooked = (base: TtsOptions): TtsOptions =>
+      this.arbiter || this.envelopeOptions
+        ? {
+            ...base,
+            ...(signal ? { signal } : {}),
+            onPlayStart: (file: string) => {
+              this.arbiter?.markPlaying();
+              this.startEnvelope(file, signal);
+            },
+          }
+        : base;
+    try {
+      if (!this.fallback) return await speak(text, hooked(this.ttsOptions));
+      return await this.sayLadder(text, extra, hooked);
+    } finally {
+      this.stopEnvelope?.();
+    }
+  }
+
+  private async sayLadder(
+    text: string,
+    extra: Record<string, unknown>,
+    hooked: (base: TtsOptions) => TtsOptions,
+  ): Promise<TtsResult> {
+    const fallback = this.fallback!;
+    const ladder = await speakWithFallback(text, hooked(this.ttsOptions), (fallback.ttsBackups ?? []).map(hooked));
     if (ladder.rung !== 0) {
       this.bus.emit("fallback", { stage: "tts", rung: ladder.rung, failures: ladder.failures, ...extra });
     }
@@ -591,7 +712,7 @@ export class CirceRuntime {
     const message = error instanceof Error ? error.message : String(error);
     this.bus.emit("fallback", { stage: "llm", error: message });
     this.decisions.record({ actor: "fallback", action: "spoke a filler line", reason: `the brain failed: ${message}` });
-    const processed = await this.processReply(line);
+    const processed = await this.processReply(line, "system");
     return { answer: line, processed };
   }
 
@@ -664,37 +785,158 @@ export class CirceRuntime {
     return next;
   }
 
-  async processReply(reply: string): Promise<ProcessedReply> {
+  /**
+   * Speak one reply: outbound gate (shield, humanizer), cues, TTS, events.
+   * `source` tags the line for the speech arbiter (when on); a dropped line
+   * emits nothing and returns `dropped: true`.
+   */
+  async processReply(reply: string, source: SpeechSource = "chat"): Promise<ProcessedReply> {
     reply = this.screenOut(reply);
-    const parsed = parseReply(reply, { wpm: this.wpm });
-    const estimated = estimateSpeechMs(parsed.speech, this.wpm);
-    if (parsed.speech) {
-      this.sessionReplies.push(parsed.speech);
-      if (this.sessionReplies.length > 100) this.sessionReplies.shift();
+    let parsed: ParsedReply;
+    let display: string | undefined;
+    if (this.speakableOptions) {
+      const split = splitShownSpoken(reply, this.speakableOptions);
+      // Cues still come from the *markers* (thoughts excluded); [tags] become cues too.
+      const cueText = stripThoughts(reply).text.replace(/\[[^\]]*\]/g, " ");
+      const cues = parseReply(cueText, { wpm: this.wpm }).cues;
+      parsed = { speech: split.spoken, cues: [...this.tagCues(split.tags), ...cues] };
+      display = split.display;
+    } else {
+      parsed = parseReply(reply, { wpm: this.wpm });
     }
-    for (const cue of parsed.cues) {
-      this.emotion.observe(cue);
-      const delay = cue.atMs ?? 0;
-      if (delay <= 0) {
-        this.bus.emit("expression", { ...cue });
-      } else {
-        const timer = setTimeout(() => {
-          this.bus.emit("expression", { ...cue });
-        }, delay);
-        timer.unref?.();
+    const deliver = async (signal?: AbortSignal): Promise<ProcessedReply> => {
+      const estimated = estimateSpeechMs(parsed.speech, this.wpm);
+      if (parsed.speech) {
+        this.sessionReplies.push(parsed.speech);
+        if (this.sessionReplies.length > 100) this.sessionReplies.shift();
+        this.manneri?.record(parsed.speech);
       }
+      for (const cue of parsed.cues) {
+        this.emotion.observe(cue);
+        const delay = cue.atMs ?? 0;
+        if (delay <= 0) {
+          this.bus.emit("expression", { ...cue });
+        } else {
+          const timer = setTimeout(() => {
+            if (!signal?.aborted) this.bus.emit("expression", { ...cue });
+          }, delay);
+          timer.unref?.();
+        }
+      }
+      if (display !== undefined) this.bus.emit("caption", { display, spoken: parsed.speech, source });
+      this.bus.emit("speech", {
+        text: parsed.speech,
+        estimatedMs: estimated,
+        ...(display !== undefined ? { display } : {}),
+      });
+      this.bus.emit("lip-start", { text: parsed.speech, estimatedMs: estimated });
+      const tts = await this.say(parsed.speech, {}, signal);
+      const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
+      const interrupted = signal?.aborted ?? false;
+      this.bus.emit("lip-end", {
+        text: parsed.speech,
+        durationMs: measured ?? estimated,
+        measured: measured !== null,
+        ...(interrupted ? { interrupted: true } : {}),
+      });
+      this.bus.emit("tts", { ...tts });
+      return {
+        speech: parsed.speech,
+        cues: parsed.cues,
+        tts,
+        ...(display !== undefined ? { display } : {}),
+        ...(interrupted ? { interrupted: true } : {}),
+      };
+    };
+    if (!this.arbiter) return deliver();
+    const outcome = await this.arbiter.speak({ source, text: parsed.speech }, deliver);
+    if (outcome.granted && outcome.result) return outcome.result;
+    return {
+      speech: parsed.speech,
+      cues: [],
+      tts: { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: `dropped: floor ${outcome.reason ?? "busy"}` },
+      ...(display !== undefined ? { display } : {}),
+      dropped: true,
+    };
+  }
+
+  /** `[happy]`-style tags as animation cues, so the emotion tracker still sees them. */
+  private tagCues(tags: string[]): AnimationCue[] {
+    return tags.map((tag) => ({ ...classifyMarker(tag.replace(/^emotion:\s*/, "")), atMs: 0 }));
+  }
+
+  /** Feed a closed input batch onward as one turn. */
+  private onBatch(batch: Batch): void {
+    this.bus.emit("batch", { source: batch.source, count: batch.items.length, closedBy: batch.closedBy, waitedMs: batch.closedAt - batch.openedAt });
+    if (batch.source === "voice") {
+      const turn = batchText(batch);
+      this.voiceChat?.onTurn(turn.user, turn.text);
+    } else {
+      // The autopilot sees the whole burst at once, so it answers it in one turn.
+      for (const item of batch.items) this.autopilot?.note(item.user, item.text);
     }
-    this.bus.emit("speech", { text: parsed.speech, estimatedMs: estimated });
-    this.bus.emit("lip-start", { text: parsed.speech, estimatedMs: estimated });
-    const tts = await this.say(parsed.speech);
-    const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
-    this.bus.emit("lip-end", {
-      text: parsed.speech,
-      durationMs: measured ?? estimated,
-      measured: measured !== null,
+  }
+
+  /** Real voice input while she is speaking: cut the line and remember how far she got. */
+  private bargeIn(user: string): void {
+    if (!this.bargeInEnabled || !this.arbiter?.busy) return;
+    const info = this.arbiter.interrupt("barge-in");
+    if (!info) return;
+    const spoken = spokenPrefix(info.text, info.playedMs, this.wpm);
+    this.bargeNote = bargeInNote(spoken, info.text);
+    this.bus.emit("barge-in", { user, source: info.source, playedMs: Math.round(info.playedMs), spoken, text: info.text });
+    this.decisions.record({
+      actor: "arbiter",
+      action: "stopped talking mid-line",
+      reason: `${user} spoke over her ${Math.round(info.playedMs)}ms into a ${info.source} line`,
     });
-    this.bus.emit("tts", { ...tts });
-    return { speech: parsed.speech, cues: parsed.cues, tts };
+  }
+
+  /** The pending barge-in note for the next brain turn (consumed once). */
+  private takeBargeNote(): string {
+    const note = this.bargeNote;
+    this.bargeNote = "";
+    return note;
+  }
+
+  /** Start driving the VTS mouth from the RMS envelope of the WAV about to play. */
+  private startEnvelope(file: string, signal?: AbortSignal): void {
+    if (!this.envelopeOptions || !this.vtube) return;
+    this.stopEnvelope?.();
+    const pcm = file.toLowerCase().endsWith(".wav") ? readWavPcm(file) : null;
+    if (!pcm) {
+      this.bus.emit("lipsync-envelope", { skipped: "not a 16-bit PCM wav", file });
+      return;
+    }
+    const { param, intervalMs, ...envelope } = this.envelopeOptions;
+    const follower = new EnvelopeFollower(envelope);
+    follower.push(rmsEnvelope(pcm.samples, pcm.format, envelope.frameMs ?? 20));
+    follower.end();
+    follower.start();
+    const vtube = this.vtube;
+    const drive = driveEnvelope(follower, (v) => vtube.setParameter(param ?? "MouthOpen", v), intervalMs ?? 20);
+    const stop = () => {
+      drive.stop();
+      if (this.stopEnvelope === stop) this.stopEnvelope = null;
+    };
+    this.stopEnvelope = stop;
+    signal?.addEventListener("abort", stop, { once: true });
+  }
+
+  /** Anti-repetition gate: one regeneration when the draft repeats her recent lines. */
+  private async varietyGate(answer: string, userMessage: string, context: string, persona?: Persona): Promise<string> {
+    if (!this.manneri || !this.brain) return answer;
+    const report = this.manneri.check(parseReply(answer).speech);
+    if (!report.repeated) return answer;
+    try {
+      const retry = await this.brain.redraft(userMessage, context, repeatFeedback(report), persona);
+      const again = this.manneri.check(parseReply(retry).speech);
+      this.bus.emit("anti-repeat", { action: "regenerated", reasons: report.reasons, retryRepeated: again.repeated });
+      return retry.trim() ? retry : answer;
+    } catch (err) {
+      this.bus.emit("anti-repeat", { action: "flagged", reasons: report.reasons, error: (err as Error).message });
+      return answer;
+    }
   }
 
   /**
@@ -712,7 +954,7 @@ export class CirceRuntime {
    */
   async chat(
     userMessage: string,
-    opts: { reflect?: boolean; tools?: boolean; stream?: boolean; persona?: Persona } = {},
+    opts: { reflect?: boolean; tools?: boolean; stream?: boolean; persona?: Persona; source?: SpeechSource } = {},
     user?: string,
   ): Promise<ChatReply> {
     if (!this.brain) throw new Error("brain not configured");
@@ -732,7 +974,8 @@ export class CirceRuntime {
       opts.persona ??
       (viewer?.personaId ? resolvePersona(viewer.personaId) : undefined) ??
       (user ? this.viewerPersonas[user] : undefined);
-    if (wantStream) return this.chatStream(userMessage, persona, user, receivedAt);
+    const source = opts.source ?? "chat";
+    if (wantStream) return this.chatStream(userMessage, persona, user, receivedAt, source);
     const turn = this.latency.begin(false, receivedAt);
 
     const context = [
@@ -743,6 +986,8 @@ export class CirceRuntime {
       this.goalPrompt(),
       user ? this.viewers.renderPrompt(user) : "",
       this.memory.renderGraph(userMessage),
+      this.manneri?.nudge() ?? "",
+      this.bargeNote ? this.takeBargeNote() : "",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -775,7 +1020,7 @@ export class CirceRuntime {
     if (this.fallback) {
       try {
         const { value, stalled } = await withStall(think(), this.fallback.stallMs, () =>
-          this.processReply(this.stalls.next()),
+          this.processReply(this.stalls.next(), "system"),
         );
         if (stalled) await stalled;
         answer = value;
@@ -786,8 +1031,9 @@ export class CirceRuntime {
       answer = await think();
     }
     if (this.speechCritic) answer = await this.gateReply(answer, userMessage, context, persona);
+    if (this.manneri) answer = await this.varietyGate(answer, userMessage, context, persona);
     turn.mark("firstSentence");
-    const processed = await this.processReply(answer);
+    const processed = await this.processReply(answer, source);
     turn.mark("audio");
     this.finishTurn(turn);
     const turnResult = this.goals.recordTurn();
@@ -849,7 +1095,13 @@ export class CirceRuntime {
    * fires animation cues the moment their markers close, and emits
    * `stream-start` / per-sentence `speech` / `stream-end` events.
    */
-  async chatStream(userMessage: string, persona?: Persona, user?: string, receivedAt = Date.now()): Promise<ChatReply> {
+  async chatStream(
+    userMessage: string,
+    persona?: Persona,
+    user?: string,
+    receivedAt = Date.now(),
+    source: SpeechSource = "chat",
+  ): Promise<ChatReply> {
     if (!this.brain) throw new Error("brain not configured");
     const turn = this.latency.begin(true, receivedAt);
     const context = [
@@ -860,15 +1112,34 @@ export class CirceRuntime {
       this.goalPrompt(),
       user ? this.viewers.renderPrompt(user) : "",
       this.memory.renderGraph(userMessage),
+      this.manneri?.nudge() ?? "",
+      this.bargeNote ? this.takeBargeNote() : "",
     ]
       .filter(Boolean)
       .join("\n\n");
 
     this.bus.emit("stream-start", {});
     turn.mark("brain");
+    const backendName = this.ttsOptions.backend ?? "none";
+    const thinkState: SpeakableState = { inThink: false };
+    // Once one sentence of this turn is dropped or cut off, the rest is skipped.
+    let cut = false;
     const speaker = new StreamingSpeech({
       speak: async (raw) => {
-        const sentence = this.screenOut(raw);
+        if (cut) return { ok: true, backend: backendName, text: "", detail: "skipped: turn was cut off" };
+        let sentence = this.screenOut(raw);
+        let display: string | undefined;
+        if (this.speakableOptions && sentence) {
+          const split = splitShownSpoken(sentence, this.speakableOptions, thinkState);
+          for (const cue of this.tagCues(split.tags)) {
+            this.emotion.observe(cue);
+            this.bus.emit("expression", { ...cue });
+          }
+          display = split.display;
+          if (display) this.bus.emit("caption", { display, spoken: split.spoken, source, streaming: true });
+          sentence = split.spoken;
+          if (!sentence) return { ok: true, backend: backendName, text: "", detail: "display only" };
+        }
         if (!sentence) {
           return { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: "removed by shield" };
         }
@@ -883,21 +1154,34 @@ export class CirceRuntime {
             return { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: "skipped by speech critic" };
           }
         }
-        turn.mark("firstSentence");
-        const estimated = estimateSpeechMs(sentence, this.wpm);
-        this.bus.emit("speech", { text: sentence, estimatedMs: estimated, streaming: true });
-        this.bus.emit("lip-start", { text: sentence, estimatedMs: estimated, streaming: true });
-        const tts = await this.say(sentence, { streaming: true });
-        const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
-        this.bus.emit("lip-end", {
-          text: sentence,
-          durationMs: measured ?? estimated,
-          measured: measured !== null,
-          streaming: true,
-        });
-        this.bus.emit("tts", { ...tts, streaming: true });
-        turn.mark("audio");
-        return tts;
+        const line = sentence;
+        const deliver = async (signal?: AbortSignal): Promise<TtsResult> => {
+          turn.mark("firstSentence");
+          const estimated = estimateSpeechMs(line, this.wpm);
+          this.bus.emit("speech", {
+            text: line,
+            estimatedMs: estimated,
+            streaming: true,
+            ...(display !== undefined ? { display } : {}),
+          });
+          this.bus.emit("lip-start", { text: line, estimatedMs: estimated, streaming: true });
+          const tts = await this.say(line, { streaming: true }, signal);
+          const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
+          this.bus.emit("lip-end", {
+            text: line,
+            durationMs: measured ?? estimated,
+            measured: measured !== null,
+            streaming: true,
+            ...(signal?.aborted ? { interrupted: true } : {}),
+          });
+          this.bus.emit("tts", { ...tts, streaming: true });
+          turn.mark("audio");
+          return tts;
+        };
+        if (!this.arbiter) return deliver();
+        const outcome = await this.arbiter.speak({ source, text: line }, deliver);
+        if (!outcome.granted || outcome.interrupted) cut = true;
+        return outcome.result ?? { ok: true, backend: backendName, text: "", detail: `dropped: floor ${outcome.reason ?? "busy"}` };
       },
       onCue: (cue) => this.bus.emit("expression", { ...cue }),
     });
@@ -915,6 +1199,7 @@ export class CirceRuntime {
       return this.speakFiller(err);
     }
     await speaker.flush();
+    if (speaker.speechText()) this.manneri?.record(speaker.speechText());
     this.finishTurn(turn);
     this.bus.emit("stream-end", { text: answer });
     const turnResult = this.goals.recordTurn();
@@ -1048,7 +1333,7 @@ export class CirceRuntime {
       onLine: async (line) => {
         this.bus.emit("duet-turn", { ...line });
         await options.onLine?.(line);
-        await this.processReply(line.text);
+        await this.processReply(line.text, "duet");
       },
     });
   }
@@ -1130,6 +1415,9 @@ export class CirceRuntime {
       }
     }
     this.autopilot?.stop();
+    this.batcher?.stop();
+    this.arbiter?.clear();
+    this.stopEnvelope?.();
     this.chatBuffer?.stop();
     this.youtube?.stop();
     this.twitch?.stop();
