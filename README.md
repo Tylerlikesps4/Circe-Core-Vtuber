@@ -720,6 +720,24 @@ outranks anything else pending. The invariant monitor also flags any
 `obs-scene` emitted during speech. Switches land in the decision log.
 Needs a real OBS to verify end to end; unit tests use a protocol double.
 
+### Dry-run replay (`src/dryrun.ts`, `npm run dryrun`)
+
+Replays a saved chat log through the whole pipeline — shield → brain → speech
+critic → humanizer → TTS — with **no live outputs**: no HTTP server, VTube
+Studio, OBS, chat adapters, or autopilot; TTS backend `none`; logs in a temp
+dir. Prints each line's reply, latency, and what the shield / critic /
+humanizer did, then p50/p95.
+
+```bash
+npm run dryrun -- logs/chat.jsonl          # real brain if CIRCE_LLM_URL/MODEL are set
+npm run dryrun -- logs/chat.jsonl --stub   # offline stub brain
+npm run dryrun -- chat.jsonl --no-shield   # see what gets through unshielded
+```
+
+Lines are `{"user":"alice","message":"hi"}`; bus `chat` events (e.g. lines
+from `logs/circe-events.jsonl`) work too. The shield is on by default in dry
+runs; the critic, humanizer, and fallback ladder follow their env flags.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

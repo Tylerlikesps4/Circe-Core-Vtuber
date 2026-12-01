@@ -13,7 +13,8 @@
     "lint": "tsc --noEmit",
     "tune": "tsc && node dist/tune.js",
     "verify": "tsc && node dist/verify.js",
-    "napkin": "tsc && node dist/napkin.js"
+    "napkin": "tsc && node dist/napkin.js",
+    "dryrun": "tsc && node dist/dryrun.js"
   },
   "keywords": ["vtuber", "tts", "ai", "circe", "opencode"],
   "author": "",
