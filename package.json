@@ -11,7 +11,8 @@
     "pretest": "tsc",
     "test": "node --test dist/tests/*.test.js",
     "lint": "tsc --noEmit",
-    "tune": "tsc && node dist/tune.js"
+    "tune": "tsc && node dist/tune.js",
+    "verify": "tsc && node dist/verify.js"
   },
   "keywords": ["vtuber", "tts", "ai", "circe", "opencode"],
   "author": "",

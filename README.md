@@ -564,6 +564,34 @@ Enable: `CIRCE_SPEECH_CRITIC_MODEL` (+ optional `CIRCE_SPEECH_CRITIC_URL`,
 defaulting to `CIRCE_LLM_URL`, `CIRCE_SPEECH_CRITIC_KEY`,
 `CIRCE_SPEECH_CRITIC_TIMEOUT_MS`). Unset = disabled.
 
+### Invariants (`src/invariants.ts`, `verify/ledger.tsv`, `npm run verify`)
+
+Four invariants are checked three ways: pure predicates, a small exhaustive
+checker (`explore()`: BFS over a bounded state space with shortest
+counter-example traces; the emotion and affinity models drive the *real*
+`EmotionTracker` / `ViewerRegistry`, the voice-gap and autopilot models mirror
+`VoiceChat.flush()` / `Autopilot.fire()`), and runtime assertions on the bus
+(`InvariantMonitor`, on by default, set `invariants: false` to disable) that
+only **log** `invariant-violation` events — they never throw.
+
+| Invariant | Covers |
+|---|---|
+| emotion intensity finite in [0,1] | `src/emotion.ts` |
+| viewer affinity integer in [-100,100] | `src/viewers.ts` |
+| voice chat never starts two replies within the min gap | `src/voicechat.ts` |
+| autopilot yields to a direct question / in-flight direct reply | `src/autopilot.ts` |
+
+`verify/ledger.tsv` stores each invariant with the sha256 of its source file.
+`npm run verify` re-runs the models and marks entries **stale** when a covered
+file changed; `npm run verify -- --update` re-stamps them after review.
+
+Found while building this: `EmotionTracker` let `NaN` intensity through its clamp
+(fixed), and the runtime enqueued every `voice-turn` twice (VoiceChat already
+subscribes itself), so spoken turns were answered twice (fixed). The autopilot
+now answers a chat line that names her and asks a question first
+(`reason: "direct-question"`) and holds while a direct `/ask` or voice reply is
+in flight.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

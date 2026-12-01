@@ -26,6 +26,7 @@ import { EmotionTracker, EmotionOptions } from "./emotion.js";
 import { sessionRecap, SessionDigest, RecapResult, RECAP_TAG } from "./recap.js";
 import { estimateSpeechMs, wavDurationMs } from "./lipsync.js";
 import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
+import { InvariantMonitor } from "./invariants.js";
 
 export interface CirceRuntimeOptions {
   tts?: TtsOptions;
@@ -128,6 +129,12 @@ export interface CirceRuntimeOptions {
    * failed replies are regenerated once or swapped for a safe line.
    */
   speechCritic?: SpeechCriticOptions;
+  /**
+   * Runtime invariant assertions (emotion range, affinity range, voice-chat
+   * min gap, autopilot yielding to direct replies). They only log
+   * `invariant-violation` events; set false to disable. Default on.
+   */
+  invariants?: boolean;
 }
 
 export interface ProcessedReply {
@@ -185,6 +192,9 @@ export class CirceRuntime {
   private readonly sessionReplies: string[] = [];
   readonly emotion: EmotionTracker;
   readonly speechCritic: SpeechCritic | null;
+  readonly invariants: InvariantMonitor | null;
+  /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
+  private directDepth = 0;
   private activePersona?: Persona;
 
   constructor(options: CirceRuntimeOptions = {}) {
@@ -207,7 +217,7 @@ export class CirceRuntime {
       ? new VoiceChat(
           this.bus,
           async (line) => {
-            await this.processReply(line.text);
+            await this.direct(() => this.processReply(line.text));
           },
           options.voiceChat,
         )
@@ -230,7 +240,10 @@ export class CirceRuntime {
     this.speechCritic = options.speechCritic && this.brain ? new SpeechCritic(options.speechCritic) : null;
     this.autopilot =
       options.autopilot && this.brain
-        ? new Autopilot(this.bus, (prompt) => this.chat(prompt).then(() => undefined), options.autopilot)
+        ? new Autopilot(this.bus, (prompt) => this.chat(prompt).then(() => undefined), {
+            ...options.autopilot,
+            isBusy: () => this.directDepth > 0 || (options.autopilot?.isBusy?.() ?? false),
+          })
         : null;
     this.ttsOptions = { ...this.activePersona?.tts, ...options.tts };
     this.wpm = options.wpm ?? 155;
@@ -262,7 +275,7 @@ export class CirceRuntime {
       ...(this.brain
         ? {
             onAsk: (message: string, opts?: { reflect?: boolean; tools?: boolean }) =>
-              this.chat(message, opts ?? {}),
+              this.direct(() => this.chat(message, opts ?? {})),
             onDuet: (
               topic: string,
               opts: { partner?: string; turns?: number; opener?: "primary" | "partner" },
@@ -306,6 +319,14 @@ export class CirceRuntime {
             }),
           )
         : null;
+    this.invariants =
+      options.invariants === false
+        ? null
+        : new InvariantMonitor(this.bus, {
+            emotion: () => this.emotion.get(),
+            ...(this.voiceChat ? { voiceGapMs: this.voiceChat.minGapMs } : {}),
+            directBusy: () => this.directDepth > 0,
+          });
     this.twitch = options.twitch ? new TwitchChat(this.bus, options.twitch) : null;
     this.youtube = options.youtube ? new YoutubeChat(this.bus, options.youtube) : null;
     this.bluesky = options.bluesky ? new BlueskyChat(this.bus, options.bluesky) : null;
@@ -339,7 +360,8 @@ export class CirceRuntime {
         if (message) {
           this.stream.pushChat(user, message);
           this.autopilot?.note(user, message);
-          this.voiceChat?.onTurn(user, message);
+          // VoiceChat subscribes to voice-turn itself; enqueuing here too
+          // answered every spoken turn twice.
         }
       } else if (event.type === "chat") {
         const user = typeof event.user === "string" ? event.user : "anon";
@@ -371,6 +393,16 @@ export class CirceRuntime {
         }
       }
     });
+  }
+
+  /** Run a direct (user-initiated) reply; the autopilot yields while any is in flight. */
+  async direct<T>(fn: () => Promise<T>): Promise<T> {
+    this.directDepth++;
+    try {
+      return await fn();
+    } finally {
+      this.directDepth--;
+    }
   }
 
   private ttsGatewayQueue: Promise<unknown> = Promise.resolve();

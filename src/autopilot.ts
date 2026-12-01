@@ -13,6 +13,26 @@ export interface AutopilotOptions {
   maxPending?: number;
   /** Skip messages from these users (case-insensitive), e.g. Circe's own bot account. */
   ignore?: (user: string) => boolean;
+  /**
+   * Yield hook: while this returns true (e.g. a direct /ask or voice reply is
+   * in flight) the autopilot holds its reaction and re-checks shortly after.
+   */
+  isBusy?: () => boolean;
+  /** Names that mark a chat line as addressed to her (default ["circe", "cc"]). */
+  names?: string[];
+}
+
+/** Why the autopilot decided to speak up. */
+export type AutopilotReason = "direct-question" | "batch" | "idle";
+
+/** A chat line that addresses her by name (or @name) and asks something. */
+export function isDirectQuestion(message: string, names: string[] = ["circe", "cc"]): boolean {
+  const text = message.toLowerCase();
+  if (!text.includes("?")) return false;
+  return names.some((name) => {
+    const escaped = name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^a-z0-9_])@?${escaped}([^a-z0-9_]|$)`).test(text);
+  });
 }
 
 export interface AutopilotMessage {
@@ -47,7 +67,8 @@ export class Autopilot {
   private readonly options: Required<
     Pick<AutopilotOptions, "batch" | "idleMs" | "minGapMs" | "maxRepliesPerMinute" | "maxPending">
   > &
-    Pick<AutopilotOptions, "ignore">;
+    Pick<AutopilotOptions, "ignore" | "isBusy"> & { names: string[] };
+  private direct = false;
 
   constructor(
     private readonly bus: EventBus,
@@ -61,6 +82,8 @@ export class Autopilot {
       maxRepliesPerMinute: Math.max(1, options.maxRepliesPerMinute ?? DEFAULT_MAX_PER_MINUTE),
       maxPending: Math.max(1, options.maxPending ?? DEFAULT_MAX_PENDING),
       ignore: options.ignore,
+      isBusy: options.isBusy,
+      names: options.names?.length ? options.names : ["circe", "cc"],
     };
   }
 
@@ -84,8 +107,9 @@ export class Autopilot {
     if (this.options.ignore?.(user)) return;
     if (this.buffer.length >= this.options.maxPending) this.buffer.shift();
     this.buffer.push({ user, message });
+    if (isDirectQuestion(message, this.options.names)) this.direct = true;
     if (this.replying) return;
-    const delay = this.buffer.length >= this.options.batch ? 0 : this.options.idleMs;
+    const delay = this.direct || this.buffer.length >= this.options.batch ? 0 : this.options.idleMs;
     this.schedule(delay);
   }
 
@@ -112,6 +136,11 @@ export class Autopilot {
 
   private async fire(): Promise<void> {
     if (!this.running || this.replying) return;
+    if (this.options.isBusy?.()) {
+      // Yield: a direct reply is in flight; never talk over it.
+      this.schedule(250);
+      return;
+    }
     const now = Date.now();
     this.pruneWindow(now);
 
@@ -128,13 +157,21 @@ export class Autopilot {
 
     const messages = this.buffer.splice(0);
     if (messages.length === 0) return;
+    const reason: AutopilotReason = this.direct
+      ? "direct-question"
+      : messages.length >= this.options.batch
+        ? "batch"
+        : "idle";
+    this.direct = false;
+    this.bus.emit("autopilot-fire", { reason, messages: messages.length });
 
     this.replying = true;
     this.lastFireAt = now;
     this.fireTimes.push(now);
     try {
-      await this.onReply(promptFor(messages), messages);
+      await this.onReply(promptFor(messages, this.options.names), messages);
       this.bus.emit("autopilot-reply", {
+        reason,
         messages: messages.length,
         users: messages.map((m) => m.user),
       });
@@ -143,7 +180,7 @@ export class Autopilot {
     } finally {
       this.replying = false;
       if (this.running && this.buffer.length > 0) {
-        this.schedule(this.buffer.length >= this.options.batch ? 0 : this.options.idleMs);
+        this.schedule(this.direct || this.buffer.length >= this.options.batch ? 0 : this.options.idleMs);
       }
     }
   }
@@ -154,12 +191,15 @@ export class Autopilot {
 }
 
 /** Build the brain prompt for a batch of chat lines. */
-export function promptFor(messages: AutopilotMessage[]): string {
+export function promptFor(messages: AutopilotMessage[], names?: string[]): string {
   const lines = messages.map((m) => `- ${m.user}: ${m.message}`);
+  const direct = messages.filter((m) => isDirectQuestion(m.message, names));
   return [
     "Chat just said:",
     ...lines,
     "",
-    "React to it in character in one or two short sentences.",
+    direct.length > 0
+      ? `Answer ${direct.map((m) => m.user).join(" and ")}'s question to you first, in character, in one or two short sentences.`
+      : "React to it in character in one or two short sentences.",
   ].join("\n");
 }
