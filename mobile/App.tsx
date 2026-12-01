@@ -16,6 +16,7 @@ import { StatusBar } from "expo-status-bar";
 import Slider from "@react-native-community/slider";
 import { Speaker, SentenceFeed, PhoneVoice, listVoices, pickDefaultVoice } from "./src/voice";
 import { C } from "./src/theme";
+import { RuntimeScreen } from "./src/RuntimeScreen";
 import { parseReply, stripThink, Cue } from "./src/expression";
 import { SYSTEM_PROMPT } from "./src/persona";
 import { chatStream, postJson, sseRequest, StreamHandle } from "./src/net";
@@ -35,7 +36,7 @@ import {
   saveSettings,
 } from "./src/storage";
 
-type Tab = "circe" | "settings";
+type Tab = "circe" | "runtime" | "settings";
 
 const voiceOf = (s: Settings) => ({ voiceId: s.voiceId, pitch: s.pitch, rate: s.rate, pcVoice: s.pcVoice, pcVoiceName: s.pcVoiceName });
 
@@ -74,15 +75,25 @@ export default function App() {
       <View style={st.header}>
         <Text style={st.title}>✦ CIRCE-CORE</Text>
         <View style={st.row}>
-          <Seg label="Remote" on={settings.mode === "remote"} onPress={() => update({ mode: "remote" })} />
-          <Seg label="Standalone" on={settings.mode === "standalone"} onPress={() => update({ mode: "standalone" })} />
-          <Seg label="⚙" on={tab === "settings"} onPress={() => setTab(tab === "settings" ? "circe" : "settings")} />
+          <Seg label="Remote" on={settings.mode === "remote" && tab === "circe"} onPress={() => { update({ mode: "remote" }); setTab("circe"); }} />
+          <Seg label="Standalone" on={settings.mode === "standalone" && tab === "circe"} onPress={() => { update({ mode: "standalone" }); setTab("circe"); }} />
+          {settings.mode === "remote" && (
+            <Seg label="Runtime" a11y="Runtime status: speech arbiter, latency and decision log" on={tab === "runtime"} onPress={() => setTab(tab === "runtime" ? "circe" : "runtime")} />
+          )}
+          <Seg label="⚙" a11y="Settings" on={tab === "settings"} onPress={() => setTab(tab === "settings" ? "circe" : "settings")} />
         </View>
       </View>
       {tab === "settings" ? (
         <SettingsScreen s={settings} update={update} speaker={speaker.current!} />
       ) : settings.mode === "remote" ? (
-        <RemoteScreen s={settings} speaker={speaker.current!} update={update} />
+        // Keep RemoteScreen mounted (live SSE feed) while the Runtime tab is open;
+        // RuntimeScreen only exists while visible, so its polling stops when hidden.
+        <>
+          <View style={{ flex: 1, display: tab === "runtime" ? "none" : "flex" }}>
+            <RemoteScreen s={settings} speaker={speaker.current!} update={update} />
+          </View>
+          {tab === "runtime" && <RuntimeScreen base={remoteBase(settings.remoteHost)} />}
+        </>
       ) : (
         <StandaloneScreen s={settings} speaker={speaker.current!} />
       )}
@@ -95,9 +106,19 @@ export default function App() {
   );
 }
 
-function Seg({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
+function remoteBase(host: string): string {
+  return "http://" + host.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+}
+
+function Seg({ label, on, onPress, a11y }: { label: string; on: boolean; onPress: () => void; a11y?: string }) {
   return (
-    <Pressable onPress={onPress} style={[st.seg, on && st.segOn]}>
+    <Pressable
+      onPress={onPress}
+      style={[st.seg, on && st.segOn]}
+      accessibilityRole="button"
+      accessibilityLabel={a11y ?? label}
+      accessibilityState={{ selected: on }}
+    >
       <Text style={[st.segText, on && { color: C.bg }]}>{label}</Text>
     </Pressable>
   );
@@ -286,7 +307,7 @@ function describe(ev: any): string {
 function RemoteScreen({ s, speaker, update }: { s: Settings; speaker: Speaker; update: (p: Partial<Settings>) => void }) {
   const speakRef = useRef(s.remoteSpeak);
   speakRef.current = s.remoteSpeak;
-  const base = "http://" + s.remoteHost.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const base = remoteBase(s.remoteHost);
   const [status, setStatus] = useState("disconnected");
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const [mood, setMood] = useState("—");
@@ -519,7 +540,7 @@ function SettingsScreen({ s, update, speaker }: { s: Settings; update: (p: Parti
         </View>
       ))}
       <Text style={st.hint}>Add notes from chat with “/remember …”.</Text>
-      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.2.0</Text>
+      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.3.0</Text>
     </ScrollView>
   );
 }
