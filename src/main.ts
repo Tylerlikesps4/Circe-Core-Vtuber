@@ -49,7 +49,12 @@ const runtime = new CirceRuntime({
       }
     : {}),
   persona: personaId ?? undefined,
-  vtube: vtubeToken ? { authToken: vtubeToken } : undefined,
+  vtube: vtubeToken
+    ? {
+        authToken: vtubeToken,
+        ...(process.env.CIRCE_VTS_IDLE_HOTKEY ? { idle: { kind: "hotkey" as const, name: process.env.CIRCE_VTS_IDLE_HOTKEY } } : {}),
+      }
+    : undefined,
   twitch: twitchChannels.length > 0 ? { channels: twitchChannels } : undefined,
   youtube:
     youtubeKey && youtubeLiveChatId
@@ -95,6 +100,27 @@ const runtime = new CirceRuntime({
       ? { budgetMs: Math.max(250, Number(process.env.CIRCE_LATENCY_BUDGET_MS) || 4000) }
       : {}),
   },
+  fallback:
+    process.env.CIRCE_FALLBACK === "1"
+      ? {
+          ...(process.env.CIRCE_FALLBACK_STALL_MS ? { stallMs: Number(process.env.CIRCE_FALLBACK_STALL_MS) || 0 } : {}),
+          ...(process.env.CIRCE_TTS_BACKUP
+            ? {
+                ttsBackups: process.env.CIRCE_TTS_BACKUP.split(",")
+                  .map((b) => b.trim())
+                  .filter(Boolean)
+                  .map((backend) => ({
+                    backend: backend as "none" | "espeak" | "edge-tts" | "piper" | "http",
+                    play: process.env.CIRCE_TTS_PLAY !== "0",
+                  })),
+              }
+            : {}),
+        }
+      : undefined,
+  chatRate:
+    process.env.CIRCE_CHAT_RATE
+      ? { perSecond: Math.max(0.1, Number(process.env.CIRCE_CHAT_RATE) || 2) }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"

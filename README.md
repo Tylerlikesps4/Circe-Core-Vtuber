@@ -655,6 +655,21 @@ default 4000): once p95 (≥5 turns) is over budget the brain's `max_tokens` is
 cut by 25% (floor 64); while p95 sits under half the budget it creeps back
 toward the configured value. Each change is written to the decision log.
 
+### Fallback ladder (`src/fallback.ts`)
+
+`CIRCE_FALLBACK=1` (runtime option `fallback`) steps down one rung instead of
+going silent:
+
+| Failure | Rung |
+|---|---|
+| Brain slower than `CIRCE_FALLBACK_STALL_MS` | one in-character stall line ("*stirs the cauldron* Brewing an answer...") while she keeps thinking |
+| Brain error / timeout | in-character filler line instead of the answer (`fallback` event + decision log) |
+| TTS failure | backup engines from `CIRCE_TTS_BACKUP` (comma list, e.g. `espeak,piper`), then a `text-overlay` event so an overlay can caption the line |
+| VTube Studio drop | reconnect with exponential backoff (existing) + stale queued cues discarded and `CIRCE_VTS_IDLE_HOTKEY` fired first on reconnect |
+| Chat flood | `CIRCE_CHAT_RATE=<msgs/sec>` token-bucket buffer for Twitch/YouTube/Bluesky ingest (burst 5, oldest dropped past 50, `chat-dropped` event) |
+
+Without the flag, failures behave exactly as before.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

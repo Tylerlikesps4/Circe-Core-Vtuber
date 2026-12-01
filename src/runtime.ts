@@ -31,6 +31,16 @@ import { InvariantMonitor } from "./invariants.js";
 import { DecisionLog } from "./decisions.js";
 import { Shield, ShieldOptions } from "./shield.js";
 import { LatencyOptions, LatencyTracker, LatencyTurn } from "./latency.js";
+import {
+  DEFAULT_FILLER_LINES,
+  DEFAULT_STALL_LINES,
+  FallbackOptions,
+  LinePicker,
+  RateBuffer,
+  RateBufferOptions,
+  speakWithFallback,
+  withStall,
+} from "./fallback.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -160,6 +170,14 @@ export interface CirceRuntimeOptions {
    * is over `budgetMs` (default 4000).
    */
   latency?: LatencyOptions;
+  /**
+   * Fallback ladder: in-character filler when the brain fails (and an optional
+   * stall line when it is slow), backup TTS engines then a `text-overlay`
+   * caption event when speech fails. (VTS idle-on-reconnect lives in `vtube.idle`.)
+   */
+  fallback?: FallbackOptions;
+  /** Buffer inbound Twitch/YouTube/Bluesky chat through a token bucket. */
+  chatRate?: RateBufferOptions;
 }
 
 export interface ProcessedReply {
@@ -224,6 +242,10 @@ export class CirceRuntime {
   readonly decisions: DecisionLog;
   readonly shield: Shield | null;
   readonly latency: LatencyTracker;
+  readonly chatBuffer: RateBuffer<{ user: string; message: string }> | null;
+  private readonly fallback: FallbackOptions | null;
+  private readonly fillers: LinePicker;
+  private readonly stalls: LinePicker;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -236,6 +258,14 @@ export class CirceRuntime {
     this.decisions = new DecisionLog(this.bus);
     this.shield = options.shield ? new Shield(options.shield === true ? {} : options.shield) : null;
     this.latency = new LatencyTracker(options.latency ?? {});
+    this.fallback = options.fallback ?? null;
+    this.fillers = new LinePicker(options.fallback?.fillerLines?.length ? options.fallback.fillerLines : DEFAULT_FILLER_LINES);
+    this.stalls = new LinePicker(options.fallback?.stallLines?.length ? options.fallback.stallLines : DEFAULT_STALL_LINES);
+    this.chatBuffer = options.chatRate
+      ? new RateBuffer((item) => this.ingest(item.user, item.message), options.chatRate, (dropped) =>
+          this.bus.emit("chat-dropped", { dropped }),
+        )
+      : null;
     this.mana = new ManaPool(options.mana ?? {});
     this.memory = new EpisodicMemory(options.memory ?? {});
     this.streamDefault = options.stream ?? false;
@@ -386,26 +416,20 @@ export class CirceRuntime {
         const user = typeof event.user === "string" ? event.user : "anon";
         const message = this.screen("twitch", user, typeof event.message === "string" ? event.message : "");
         if (message === null) return;
-        if (message) this.stream.pushChat(user, message);
-        this.autopilot?.note(user, message);
-        const profile = this.viewers.recordMessage(user, message);
-        this.bus.emit("viewer-update", { user: profile.user, profile });
+        if (this.chatBuffer) this.chatBuffer.push({ user, message });
+        else this.ingest(user, message);
       } else if (event.type === "youtube-message" && this.youtube) {
         const user = typeof event.user === "string" ? event.user : "anon";
         const message = this.screen("youtube", user, typeof event.message === "string" ? event.message : "");
         if (message === null) return;
-        if (message) this.stream.pushChat(user, message);
-        this.autopilot?.note(user, message);
-        const profile = this.viewers.recordMessage(user, message);
-        this.bus.emit("viewer-update", { user: profile.user, profile });
+        if (this.chatBuffer) this.chatBuffer.push({ user, message });
+        else this.ingest(user, message);
       } else if (event.type === "bluesky-message" && this.bluesky) {
         const user = typeof event.user === "string" ? event.user : "anon";
         const message = this.screen("bluesky", user, typeof event.message === "string" ? event.message : "");
         if (message === null) return;
-        if (message) this.stream.pushChat(user, message);
-        this.autopilot?.note(user, message);
-        const profile = this.viewers.recordMessage(user, message);
-        this.bus.emit("viewer-update", { user: profile.user, profile });
+        if (this.chatBuffer) this.chatBuffer.push({ user, message });
+        else this.ingest(user, message);
       } else if (event.type === "voice-turn") {
         const user = typeof event.speaker === "string" ? event.speaker : "Master";
         const message = this.screen("voice", user, typeof event.text === "string" ? event.text : "") ?? "";
@@ -458,6 +482,42 @@ export class CirceRuntime {
       this.bus.emit("shield", { direction: "in", source, user, flags: result.flags, blocked: result.blocked });
     }
     return result.blocked ? null : result.text;
+  }
+
+  /** Land one inbound chat line: context, autopilot, and viewer registry. */
+  private ingest(user: string, message: string): void {
+    if (message) this.stream.pushChat(user, message);
+    this.autopilot?.note(user, message);
+    const profile = this.viewers.recordMessage(user, message);
+    this.bus.emit("viewer-update", { user: profile.user, profile });
+  }
+
+  /** TTS with the fallback ladder (backup engines, then a caption overlay). */
+  private async say(text: string, extra: Record<string, unknown> = {}): Promise<TtsResult> {
+    if (!this.fallback) return speak(text, this.ttsOptions);
+    const ladder = await speakWithFallback(text, this.ttsOptions, this.fallback.ttsBackups ?? []);
+    if (ladder.rung !== 0) {
+      this.bus.emit("fallback", { stage: "tts", rung: ladder.rung, failures: ladder.failures, ...extra });
+    }
+    if (ladder.overlay) {
+      this.bus.emit("text-overlay", { text, reason: "tts failed", ...extra });
+      this.decisions.record({
+        actor: "fallback",
+        action: "showed the line as a caption",
+        reason: `every TTS engine failed (${ladder.failures.map((f) => f.backend).join(", ")})`,
+      });
+    }
+    return ladder.result;
+  }
+
+  /** Brain failed: speak an in-character filler line instead of going silent. */
+  private async speakFiller(error: unknown): Promise<ChatReply> {
+    const line = this.fillers.next();
+    const message = error instanceof Error ? error.message : String(error);
+    this.bus.emit("fallback", { stage: "llm", error: message });
+    this.decisions.record({ actor: "fallback", action: "spoke a filler line", reason: `the brain failed: ${message}` });
+    const processed = await this.processReply(line);
+    return { answer: line, processed };
   }
 
   /** Outbound shield gate for anything about to be spoken. */
@@ -532,7 +592,7 @@ export class CirceRuntime {
     }
     this.bus.emit("speech", { text: parsed.speech, estimatedMs: estimated });
     this.bus.emit("lip-start", { text: parsed.speech, estimatedMs: estimated });
-    const tts = await speak(parsed.speech, this.ttsOptions);
+    const tts = await this.say(parsed.speech);
     const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
     this.bus.emit("lip-end", {
       text: parsed.speech,
@@ -593,27 +653,42 @@ export class CirceRuntime {
       .join("\n\n");
     let answer: string;
     turn.mark("brain");
-    if (opts.tools) {
-      if (!this.tools) throw new Error("tools not enabled");
-      answer = await this.brain.askWithTools(userMessage, context, {
-        tools: this.tools,
-        persona,
-        ...(this.shield ? { guard: (call: ToolCallRequest) => this.shield!.toolCall(call) } : {}),
-        onTool: (call, outcome) => {
-          this.bus.emit("tool-call", { tool: call.tool, args: call.args });
-          if (outcome.ok) {
-            this.bus.emit("tool-result", { tool: call.tool, result: outcome.result });
-          } else {
-            this.bus.emit("tool-error", { tool: call.tool, error: outcome.error });
-          }
-        },
-      });
-    } else {
-      answer = await this.brain.reply(userMessage, context, {
+    if (opts.tools && !this.tools) throw new Error("tools not enabled");
+    const brain = this.brain;
+    const think = async (): Promise<string> => {
+      if (opts.tools && this.tools) {
+        return brain.askWithTools(userMessage, context, {
+          tools: this.tools,
+          persona,
+          ...(this.shield ? { guard: (call: ToolCallRequest) => this.shield!.toolCall(call) } : {}),
+          onTool: (call, outcome) => {
+            this.bus.emit("tool-call", { tool: call.tool, args: call.args });
+            if (outcome.ok) {
+              this.bus.emit("tool-result", { tool: call.tool, result: outcome.result });
+            } else {
+              this.bus.emit("tool-error", { tool: call.tool, error: outcome.error });
+            }
+          },
+        });
+      }
+      return brain.reply(userMessage, context, {
         reflect: opts.reflect,
         persona,
         ...(this.critic ? { critic: (messages) => this.critic!.execute(messages) } : {}),
       });
+    };
+    if (this.fallback) {
+      try {
+        const { value, stalled } = await withStall(think(), this.fallback.stallMs, () =>
+          this.processReply(this.stalls.next()),
+        );
+        if (stalled) await stalled;
+        answer = value;
+      } catch (err) {
+        return this.speakFiller(err);
+      }
+    } else {
+      answer = await think();
     }
     if (this.speechCritic) answer = await this.gateReply(answer, userMessage, context, persona);
     turn.mark("firstSentence");
@@ -716,7 +791,7 @@ export class CirceRuntime {
         const estimated = estimateSpeechMs(sentence, this.wpm);
         this.bus.emit("speech", { text: sentence, estimatedMs: estimated, streaming: true });
         this.bus.emit("lip-start", { text: sentence, estimatedMs: estimated, streaming: true });
-        const tts = await speak(sentence, this.ttsOptions);
+        const tts = await this.say(sentence, { streaming: true });
         const measured = tts.file?.toLowerCase().endsWith(".wav") ? wavDurationMs(tts.file) : null;
         this.bus.emit("lip-end", {
           text: sentence,
@@ -731,10 +806,18 @@ export class CirceRuntime {
       onCue: (cue) => this.bus.emit("expression", { ...cue }),
     });
 
-    const answer = await this.brain.streamReply(userMessage, context, {
-      onChunk: (chunk) => speaker.feed(chunk),
-      persona,
-    });
+    let answer: string;
+    try {
+      answer = await this.brain.streamReply(userMessage, context, {
+        onChunk: (chunk) => speaker.feed(chunk),
+        persona,
+      });
+    } catch (err) {
+      if (!this.fallback) throw err;
+      await speaker.flush();
+      this.bus.emit("stream-end", { text: speaker.speechText(), error: (err as Error).message });
+      return this.speakFiller(err);
+    }
     await speaker.flush();
     this.finishTurn(turn);
     this.bus.emit("stream-end", { text: answer });
@@ -950,6 +1033,7 @@ export class CirceRuntime {
       }
     }
     this.autopilot?.stop();
+    this.chatBuffer?.stop();
     this.youtube?.stop();
     this.twitch?.stop();
     this.bluesky?.stop();
