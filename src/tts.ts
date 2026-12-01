@@ -19,6 +19,10 @@ export interface TtsOptions {
   fileOnly?: boolean;
   /** Override the output file base name (without extension). */
   fileBase?: string;
+  /** Abort playback mid-line (speech arbiter interrupt / barge-in). */
+  signal?: AbortSignal;
+  /** Called with the audio file right before host playback starts. */
+  onPlayStart?: (file: string) => void;
 }
 
 export interface TtsResult {
@@ -123,8 +127,13 @@ export async function speak(text: string, options: TtsOptions = {}): Promise<Tts
   }
 
   let played: boolean | undefined;
-  if (play && audioFile && result.ok) {
-    const playback = await playAudioFile(audioFile);
+  if (play && audioFile && result.ok && !options.signal?.aborted) {
+    try {
+      options.onPlayStart?.(audioFile);
+    } catch {
+      // observers never block playback
+    }
+    const playback = await playAudioFile(audioFile, process.platform, options.signal);
     played = playback.ok;
     if (!playback.ok && !result.detail) result.detail = playback.detail;
   }
