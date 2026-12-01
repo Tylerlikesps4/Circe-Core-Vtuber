@@ -61,6 +61,13 @@ export function decisionFor(event: CirceEvent): Omit<Decision, "ts"> | null {
         reason: "its success condition was met",
         source: event.seq,
       };
+    case "obs-scene":
+      return {
+        actor: "obs",
+        action: `switched to scene "${String(event.scene)}"`,
+        reason: String(event.reason ?? "requested"),
+        source: event.seq,
+      };
     default:
       return null;
   }

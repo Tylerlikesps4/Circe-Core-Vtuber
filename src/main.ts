@@ -137,6 +137,23 @@ const runtime = new CirceRuntime({
             : {}),
         }
       : undefined,
+  obs:
+    process.env.CIRCE_OBS === "1"
+      ? {
+          ...(process.env.CIRCE_OBS_HOST ? { host: process.env.CIRCE_OBS_HOST } : {}),
+          ...(process.env.CIRCE_OBS_PORT ? { port: Number(process.env.CIRCE_OBS_PORT) || 4455 } : {}),
+          ...(process.env.CIRCE_OBS_PASSWORD ? { password: process.env.CIRCE_OBS_PASSWORD } : {}),
+          ...(process.env.CIRCE_OBS_BRB_SCENE ? { brbScene: process.env.CIRCE_OBS_BRB_SCENE } : {}),
+          ...(process.env.CIRCE_OBS_EMERGENCY_SCENE ? { emergencyScene: process.env.CIRCE_OBS_EMERGENCY_SCENE } : {}),
+          ...(process.env.CIRCE_OBS_DEFAULT_SCENE ? { defaultScene: process.env.CIRCE_OBS_DEFAULT_SCENE } : {}),
+          cueScenes: Object.fromEntries(
+            (process.env.CIRCE_OBS_CUE_SCENES ?? "")
+              .split(",")
+              .map((pair) => pair.split("=").map((part) => part.trim()))
+              .filter((pair): pair is [string, string] => pair.length === 2 && Boolean(pair[0]) && Boolean(pair[1])),
+          ),
+        }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
@@ -233,6 +250,9 @@ if (runtime.critic) {
 }
 if (runtime.speechCritic) {
   console.log(`Speech critic: enabled (${speechCriticModel} checks replies before TTS)`);
+}
+if (runtime.obs) {
+  console.log("OBS bridge: enabled (obs-websocket v5; never switches scenes mid-sentence)");
 }
 if (runtime.shield) {
   console.log("Shield: enabled (inbound injection/doxxing filter, outbound PII redaction, tool-call guard)");

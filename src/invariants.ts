@@ -265,6 +265,8 @@ export interface Violation {
 
 export class InvariantMonitor {
   private lastVoiceReply: number | null = null;
+  private lipDepth = 0;
+  private streaming = false;
   private readonly violations: Violation[] = [];
   private readonly warn: (message: string) => void;
   private readonly unsubscribe: () => void;
@@ -285,6 +287,13 @@ export class InvariantMonitor {
 
   private observe(event: CirceEvent): void {
     if (event.type === "invariant-violation") return;
+    if (event.type === "lip-start") this.lipDepth++;
+    else if (event.type === "lip-end") this.lipDepth = Math.max(0, this.lipDepth - 1);
+    else if (event.type === "stream-start") this.streaming = true;
+    else if (event.type === "stream-end") this.streaming = false;
+    else if (event.type === "obs-scene" && (this.lipDepth > 0 || this.streaming)) {
+      this.report("obs never switches scenes while she is speaking", `scene=${String(event.scene)}`);
+    }
     if (event.type === "expression" && this.options.emotion) {
       const state = this.options.emotion();
       if (!emotionInRange(state)) this.report("emotion intensity in [0,1]", `intensity=${state.intensity}`);

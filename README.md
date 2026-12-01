@@ -700,6 +700,26 @@ Customize with `CIRCE_HUMANIZER_RULES=path.json`:
 `{ "disable": ["as-an-ai"], "rules": [{ "id": "hype", "pattern": "\\bgame-changer\\b", "replace": "big deal" }], "tics": ["oink"] }`.
 Invalid regexes are skipped, never fatal.
 
+### OBS bridge (`src/obs.ts`, obs-websocket v5)
+
+`CIRCE_OBS=1` connects to OBS's built-in WebSocket server (Tools → WebSocket
+Server Settings; default `127.0.0.1:4455`) using Node 22's global WebSocket —
+no new dependency. It authenticates with the v5 challenge
+(`CIRCE_OBS_PASSWORD`), reconnects with backoff, and switches program scenes:
+
+- **from cues**: `CIRCE_OBS_CUE_SCENES="gasp=Closeup,event:game=Gameplay"` maps
+  her `*marker*` expressions or `event:<bus type>` to scenes (5 s cooldown);
+- **BRB / emergency / back**: `POST /obs/brb`, `POST /obs/emergency`,
+  `POST /obs/back` (scenes from `CIRCE_OBS_BRB_SCENE`,
+  `CIRCE_OBS_EMERGENCY_SCENE`, `CIRCE_OBS_DEFAULT_SCENE`), `POST /obs/scene
+  {"scene":"..."}`, and `GET /obs` for status.
+
+It **never switches while she is speaking**: a request mid-sentence (or
+mid-streamed reply) is held and applied when speech ends; an emergency request
+outranks anything else pending. The invariant monitor also flags any
+`obs-scene` emitted during speech. Switches land in the decision log.
+Needs a real OBS to verify end to end; unit tests use a protocol double.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

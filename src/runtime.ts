@@ -43,6 +43,7 @@ import {
 } from "./fallback.js";
 import { addCorrection, napkinPrompt } from "./napkin.js";
 import { Humanizer, HumanizerOptions } from "./humanizer.js";
+import { ObsBridge, ObsOptions } from "./obs.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -191,6 +192,11 @@ export interface CirceRuntimeOptions {
    * (the persona's verbal tic is capped automatically).
    */
   humanizer?: HumanizerOptions | boolean;
+  /**
+   * OBS WebSocket v5 bridge: scene switching from cues, BRB/emergency scenes;
+   * never switches while she is speaking (held until speech ends).
+   */
+  obs?: ObsOptions;
 }
 
 export interface ProcessedReply {
@@ -263,6 +269,7 @@ export class CirceRuntime {
   private readonly napkinMaxChars: number;
   private napkinBlock = "";
   readonly humanizer: Humanizer | null;
+  readonly obs: ObsBridge | null;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -412,6 +419,28 @@ export class CirceRuntime {
         body: { ok: true, ...this.latency.snapshot(), maxTokens: this.brain?.maxTokens() ?? null },
       }),
     });
+    this.obs = options.obs ? new ObsBridge(this.bus, options.obs) : null;
+    if (this.obs) {
+      const obs = this.obs;
+      const result = (outcome: string) => ({
+        status: outcome === "unconfigured" ? 409 : 200,
+        body: { ok: outcome !== "unconfigured", outcome, ...obs.status() },
+      });
+      this.routes.push(
+        { method: "GET", path: "/obs", handle: () => ({ status: 200, body: { ok: true, ...obs.status() } }) },
+        {
+          method: "POST",
+          path: "/obs/scene",
+          handle: (body) =>
+            typeof body.scene === "string" && body.scene.trim()
+              ? result(obs.switchScene(body.scene.trim(), "manual"))
+              : { status: 400, body: { ok: false, error: "scene required" } },
+        },
+        { method: "POST", path: "/obs/brb", handle: () => result(obs.brb()) },
+        { method: "POST", path: "/obs/emergency", handle: () => result(obs.emergency()) },
+        { method: "POST", path: "/obs/back", handle: () => result(obs.back()) },
+      );
+    }
     this.vtube = options.vtube ? new VtubeStudioDriver(this.bus, options.vtube) : null;
     this.tools =
       options.tools && this.brain
@@ -1085,6 +1114,7 @@ export class CirceRuntime {
     this.voiceChat?.start();
     this.gamer?.start();
     this.vtube?.start();
+    this.obs?.start();
     this.twitch?.start();
     this.youtube?.start();
     this.bluesky?.start();
@@ -1105,6 +1135,7 @@ export class CirceRuntime {
     this.twitch?.stop();
     this.bluesky?.stop();
     this.vtube?.stop();
+    this.obs?.stop();
     this.gamer?.stop();
     this.voice?.stop();
     this.voiceChat?.stop();
