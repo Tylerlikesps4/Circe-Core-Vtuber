@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { BrainOptions } from "./brain.js";
 import type { TtsOptions } from "./tts.js";
 
@@ -99,4 +101,191 @@ export function resolvePersona(id: string | undefined | null): Persona {
 /** List the built-in persona ids. */
 export function listPersonaIds(): string[] {
   return [...PERSONAS.keys()];
+}
+
+// ---------------------------------------------------------------------------
+// Versioned persona config components (config/)
+// ---------------------------------------------------------------------------
+
+/**
+ * The persona is split into independently versioned components so the
+ * nightly tuner (src/tune.ts) can propose, probe, and adopt edits to one part
+ * at a time and roll any of them back. Layout, per component:
+ *
+ *   config/<component>/manifest.json   { "active": "v2", "versions": ["v1", "v2"] }
+ *   config/<component>/v1.md           one file per version (never edited in place)
+ *
+ * When `config/` (or a component) is absent, loading falls back to the
+ * existing SYSTEM_PROMPT.md / CIRCE.md files, so behavior is unchanged.
+ */
+export const PERSONA_COMPONENTS = [
+  "system-prompt",
+  "guardrails",
+  "memory-rules",
+  "tool-guidance",
+  "subagent-duet",
+  "subagent-gamer",
+  "skills",
+  "scripts",
+  "plugins",
+] as const;
+
+export type PersonaComponent = (typeof PERSONA_COMPONENTS)[number];
+
+/** Components appended (in order) after the system prompt when composing. */
+const PROMPT_SECTIONS: { component: PersonaComponent; heading: string }[] = [
+  { component: "guardrails", heading: "GUARDRAILS" },
+  { component: "memory-rules", heading: "MEMORY RULES" },
+  { component: "tool-guidance", heading: "TOOL GUIDANCE" },
+  { component: "skills", heading: "SKILLS" },
+  { component: "scripts", heading: "SCRIPTS" },
+  { component: "plugins", heading: "PLUGINS" },
+];
+
+export interface ComponentManifest {
+  active: string;
+  versions: string[];
+}
+
+export function isPersonaComponent(name: string): name is PersonaComponent {
+  return (PERSONA_COMPONENTS as readonly string[]).includes(name);
+}
+
+function manifestPath(dir: string, component: PersonaComponent): string {
+  return join(dir, component, "manifest.json");
+}
+
+/** Read a component's manifest; null when the component is not configured. */
+export function readManifest(dir: string, component: PersonaComponent): ComponentManifest | null {
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath(dir, component), "utf8")) as Partial<ComponentManifest>;
+    if (typeof parsed.active !== "string" || !Array.isArray(parsed.versions)) return null;
+    const versions = parsed.versions.filter((v): v is string => typeof v === "string");
+    return { active: parsed.active, versions };
+  } catch {
+    return null;
+  }
+}
+
+/** Text of one version of a component, or null when missing. */
+export function readComponentVersion(dir: string, component: PersonaComponent, version: string): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(version)) return null;
+  try {
+    return readFileSync(join(dir, component, `${version}.md`), "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Active text of a component, or null when the component is not configured. */
+export function readComponent(dir: string, component: PersonaComponent): string | null {
+  const manifest = readManifest(dir, component);
+  if (!manifest) return null;
+  return readComponentVersion(dir, component, manifest.active);
+}
+
+/** Every configured component's active text (absent components are omitted). */
+export function loadPersonaConfig(dir = "config"): Partial<Record<PersonaComponent, string>> {
+  const out: Partial<Record<PersonaComponent, string>> = {};
+  if (!existsSync(dir)) return out;
+  for (const component of PERSONA_COMPONENTS) {
+    const text = readComponent(dir, component);
+    if (text !== null) out[component] = text;
+  }
+  return out;
+}
+
+/** Legacy prompt files, in priority order: SYSTEM_PROMPT.md, then CIRCE.md. */
+export function loadLegacyPrompt(root = "."): string | null {
+  for (const file of ["SYSTEM_PROMPT.md", "CIRCE.md"]) {
+    try {
+      const text = readFileSync(join(root, file), "utf8").trim();
+      if (text) return text;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+/**
+ * Compose the full system prompt from config components. `overrides` swaps
+ * in candidate text for specific components (used by the tuner's probes).
+ * The system-prompt component falls back to SYSTEM_PROMPT.md / CIRCE.md and
+ * finally the built-in default.
+ */
+export function composeSystemPrompt(
+  components: Partial<Record<PersonaComponent, string>>,
+  overrides: Partial<Record<PersonaComponent, string>> = {},
+  root = ".",
+): string {
+  const merged = { ...components, ...overrides };
+  const base = merged["system-prompt"] ?? loadLegacyPrompt(root) ?? DEFAULT_PERSONA.systemPrompt;
+  const parts = [base.trim()];
+  for (const { component, heading } of PROMPT_SECTIONS) {
+    const text = merged[component]?.trim();
+    if (text) parts.push(`${heading}\n${text}`);
+  }
+  return parts.join("\n\n");
+}
+
+/**
+ * The system prompt from `config/` when it exists, else null so callers keep
+ * their current default (no behavior change without config/).
+ */
+export function configSystemPrompt(dir = "config", root = "."): string | null {
+  const components = loadPersonaConfig(dir);
+  if (Object.keys(components).length === 0) return null;
+  return composeSystemPrompt(components, {}, root);
+}
+
+/**
+ * Write a new version of a component and make it active. Never overwrites an
+ * existing version file; returns the new version name.
+ */
+export function writeComponentVersion(dir: string, component: PersonaComponent, text: string): string {
+  const manifest = readManifest(dir, component) ?? { active: "", versions: [] };
+  let n = manifest.versions.length + 1;
+  while (existsSync(join(dir, component, `v${n}.md`))) n++;
+  const version = `v${n}`;
+  mkdirSync(join(dir, component), { recursive: true });
+  writeFileSync(join(dir, component, `${version}.md`), text.trim() + "\n");
+  const next: ComponentManifest = { active: version, versions: [...manifest.versions, version] };
+  writeFileSync(manifestPath(dir, component), JSON.stringify(next, null, 2) + "\n");
+  return version;
+}
+
+/**
+ * Roll a component back to the version before the active one (or to an
+ * explicit version). Version files are kept; only the pointer moves.
+ */
+export function rollbackComponent(dir: string, component: PersonaComponent, to?: string): ComponentManifest | null {
+  const manifest = readManifest(dir, component);
+  if (!manifest) return null;
+  let target = to;
+  if (!target) {
+    const idx = manifest.versions.indexOf(manifest.active);
+    if (idx <= 0) return null;
+    target = manifest.versions[idx - 1];
+  }
+  if (!manifest.versions.includes(target) || readComponentVersion(dir, component, target) === null) return null;
+  const next = { ...manifest, active: target };
+  writeFileSync(manifestPath(dir, component), JSON.stringify(next, null, 2) + "\n");
+  return next;
+}
+
+/**
+ * Scaffold `config/` from the existing prompt files: the system prompt
+ * component gets v1 = SYSTEM_PROMPT.md (or CIRCE.md); every other component
+ * starts empty. Existing components are left untouched.
+ */
+export function initPersonaConfig(dir = "config", root = "."): PersonaComponent[] {
+  const created: PersonaComponent[] = [];
+  for (const component of PERSONA_COMPONENTS) {
+    if (readManifest(dir, component)) continue;
+    const text = component === "system-prompt" ? loadLegacyPrompt(root) ?? DEFAULT_PERSONA.systemPrompt : "";
+    writeComponentVersion(dir, component, text);
+    created.push(component);
+  }
+  return created;
 }

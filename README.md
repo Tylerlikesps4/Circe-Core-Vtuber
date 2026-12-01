@@ -504,6 +504,26 @@ the conversational half of realtime voice assistants: the input half is
                      Duet (Circe + partner) ──► duet-turn ──► reply pipeline (cues + TTS)
 ```
 
+## Harness & Aether upgrades (opt-in)
+
+Every feature below is off (or behavior-neutral) by default. Enable them with
+env vars, or copy the `circeEnv` block of `settings.example.json` into
+`circe.settings.json` (or point `CIRCE_SETTINGS` at a file): values there fill
+any `CIRCE_*` variable that is not already set; the real environment always wins.
+Idea credits: `docs/CREDITS.md`.
+
+### Versioned persona config (`config/`, `src/persona.ts`)
+
+The persona can be split into independently versioned components under
+`config/<component>/` (`system-prompt`, `guardrails`, `memory-rules`,
+`tool-guidance`, `subagent-duet`, `subagent-gamer`, `skills`, `scripts`,
+`plugins`). Each has `manifest.json` (`{ "active": "v2", "versions": [...] }`)
+and one immutable `vN.md` per version. When `config/` exists, `main.ts` composes
+the brain's system prompt from the active versions (system prompt first, then
+the other components as headed sections); when it is absent nothing changes.
+Scaffold it from `SYSTEM_PROMPT.md` with `npm run tune -- --init`.
+`CIRCE_CONFIG_DIR` points at another directory.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

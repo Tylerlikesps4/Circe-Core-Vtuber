@@ -1,6 +1,10 @@
 import { CirceRuntime } from "./runtime.js";
+import { applySettingsEnv } from "./settings.js";
 import { goalChatVolume, goalDistinctChatters } from "./goals.js";
-import { DEFAULT_PERSONA } from "./persona.js";
+import { DEFAULT_PERSONA, configSystemPrompt } from "./persona.js";
+
+// circe.settings.json (optional) fills unset CIRCE_* env vars before anything reads them.
+applySettingsEnv();
 
 const vtubeToken = process.env.CIRCE_VTS_TOKEN;
 const twitchChannels = (process.env.CIRCE_TWITCH_CHANNELS ?? "")
@@ -24,6 +28,9 @@ const voiceInput = process.env.CIRCE_VOICE_INPUT;
 const sttUrl = process.env.CIRCE_STT_URL;
 const voiceChatMinGapMs = Math.max(0, Number(process.env.CIRCE_VOICECHAT_MIN_GAP_MS) || 12_000);
 const personaId = process.env.CIRCE_PERSONA;
+// Versioned persona components (config/); null keeps the current default prompt.
+const personaConfigDir = process.env.CIRCE_CONFIG_DIR ?? "config";
+const configPrompt = configSystemPrompt(personaConfigDir);
 
 const runtime = new CirceRuntime({
   port: Number(process.env.CIRCE_PORT) || 8788,
@@ -54,6 +61,7 @@ const runtime = new CirceRuntime({
           model: llmModel,
           apiKey: llmKey,
           historyFile: "logs/brain-history.jsonl",
+          ...(configPrompt ? { systemPrompt: configPrompt } : {}),
           ...(process.env.CIRCE_REFLECT === "1" ? { reflect: true } : {}),
         }
       : undefined,

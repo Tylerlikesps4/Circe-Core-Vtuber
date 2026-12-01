@@ -1,8 +1,13 @@
 {
   "agentModels": {
-    "circe-model": { "model": "deepseek-v4-pro" }
+    "circe-model": {
+      "model": "deepseek-v4-pro"
+    }
   },
   "agentRouting": {
     "circe": "circe-model"
+  },
+  "circeEnv": {
+    "CIRCE_CONFIG_DIR": "config"
   }
 }
