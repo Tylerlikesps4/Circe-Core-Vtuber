@@ -49,6 +49,19 @@ TypeScript runtime for the TTS bridge, animation hooks, and stream-context feed.
 | `src/stream.ts` | Stream-context feed + zero-dependency HTTP/SSE gateway. |
 | `src/runtime.ts` | Orchestrator wiring reply pipeline, TTS, VTS, chat adapters, brain, and context. |
 | `src/main.ts` | Runnable demo entry. |
+| `src/settings.ts` | Optional `circe.settings.json` → `CIRCE_*` env defaults. |
+| `src/tune.ts` / `src/lessons.ts` | Nightly propose → probe → compose self-tune over `config/` components; adopted changes logged to `data/lessons.jsonl`. |
+| `src/critic.ts` | Second-model speech critic with hard timeout before TTS. |
+| `src/invariants.ts` / `src/verify.ts` / `verify/ledger.tsv` | Bounded exhaustive invariant checker, runtime assertions, source-hash ledger. |
+| `src/decisions.ts` | Decision log: why she acted unprompted (`GET /decisions`, dashboard). |
+| `src/shield.ts` | Inbound/outbound sanitizers and tool-call guard. |
+| `src/latency.ts` | Turn timing, p50/p95, token-budget auto-shrink. |
+| `src/fallback.ts` | Fallback ladder: filler/stall lines, backup TTS → caption overlay, chat rate buffer. |
+| `src/napkin.ts` | `data/napkin.md` corrections file. |
+| `src/humanizer.ts` | Deterministic AI-ism / tic pass before TTS. |
+| `src/obs.ts` | OBS WebSocket v5 bridge (never switches mid-speech). |
+| `src/dryrun.ts` | Replay a chat log through the pipeline with no live outputs. |
+| `docs/CREDITS.md` | Attribution for borrowed ideas. |
 
 ## Activating Circe
 
@@ -759,6 +772,20 @@ runs; the critic, humanizer, and fallback ladder follow their env flags.
 | `CIRCE_AUTOPILOT=1` | Enables the ambient co-host loop (needs the brain). |
 | `CIRCE_RECAP=1` | Writes a session recap into episodic memory on shutdown. |
 | `CIRCE_PERSONA` | Persona id to run as (e.g. `evil-neuro`); defaults to Circe. |
+| `CIRCE_SETTINGS` | JSON settings file whose `circeEnv` fills unset `CIRCE_*` vars (default `circe.settings.json`). |
+| `CIRCE_CONFIG_DIR` | Versioned persona components directory (default `config/`; absent = unchanged behavior). |
+| `CIRCE_TUNE_JUDGE_MODEL` (+ `_URL`, `_KEY`) | Judge model for `npm run tune` (defaults to the brain). |
+| `CIRCE_LESSONS_FILE` | Tune lessons file (default `data/lessons.jsonl`). |
+| `CIRCE_SPEECH_CRITIC_MODEL` (+ `_URL`, `_KEY`, `_TIMEOUT_MS`) | Second-model speech critic before TTS. |
+| `CIRCE_RECAP_EVIDENCE=1` | Evidence-only recaps (facts cited by bus event seq). |
+| `CIRCE_SHIELD=1` (+ `CIRCE_SHIELD_BLOCK_INJECTION=1`, `CIRCE_SHIELD_SLURS_FILE`) | Inbound/outbound sanitizing and tool-call guard. |
+| `CIRCE_LATENCY_AUTOSHRINK=1` (+ `CIRCE_LATENCY_BUDGET_MS`) | Shrink the token budget while p95 is over budget. |
+| `CIRCE_FALLBACK=1` (+ `CIRCE_FALLBACK_STALL_MS`, `CIRCE_TTS_BACKUP`) | Fallback ladder (filler/stall lines, backup TTS, caption overlay). |
+| `CIRCE_VTS_IDLE_HOTKEY` | Hotkey fired first after a VTube Studio reconnect. |
+| `CIRCE_CHAT_RATE` | Inbound chat token bucket (messages/second). |
+| `CIRCE_NAPKIN=1` (+ `CIRCE_NAPKIN_FILE`, `CIRCE_NAPKIN_MAX_CHARS`) | Corrections file read into every prompt. |
+| `CIRCE_HUMANIZER=1` (+ `CIRCE_HUMANIZER_TICS`, `CIRCE_HUMANIZER_RULES`) | Deterministic AI-ism / tic pass before TTS. |
+| `CIRCE_OBS=1` (+ `CIRCE_OBS_HOST/PORT/PASSWORD`, `CIRCE_OBS_*_SCENE`, `CIRCE_OBS_CUE_SCENES`) | OBS WebSocket v5 bridge. |
 
 ## Next steps (roadmap)
 
