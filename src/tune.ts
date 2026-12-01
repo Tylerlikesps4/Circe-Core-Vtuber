@@ -15,6 +15,7 @@ import {
   writeComponentVersion,
   type PersonaComponent,
 } from "./persona.js";
+import { appendLesson, lessonPromptLines } from "./lessons.js";
 
 /**
  * Nightly self-tune (idea credit: google-research/harness2's propose → probe →
@@ -91,6 +92,8 @@ export interface TuneOptions {
   compose?: boolean;
   /** Extra lesson lines to seed the proposer with (see src/lessons.ts). */
   lessons?: string[];
+  /** data/lessons.jsonl: prior adoptions read to seed the proposer. */
+  lessonsFile?: string;
   /** Fires after a variant is adopted (lessons hook). */
   onAdopt?: (adoption: TuneAdoption) => void;
   log?: (line: string) => void;
@@ -404,7 +407,10 @@ export async function runTune(options: TuneOptions): Promise<TuneReport> {
       component,
       current,
       recap,
-      lessons: options.lessons ?? [],
+      lessons: [
+        ...(options.lessonsFile ? lessonPromptLines(options.lessonsFile, component) : []),
+        ...(options.lessons ?? []),
+      ],
       moments,
       k,
     });
@@ -547,6 +553,7 @@ async function main(): Promise<void> {
     return;
   }
   const { CirceBrain } = await import("./brain.js");
+  const lessonsFile = process.env.CIRCE_LESSONS_FILE ?? "data/lessons.jsonl";
   const llm = new CirceBrain({ baseUrl: url, model, apiKey: process.env.CIRCE_LLM_KEY, maxTokens: 700 });
   const judgeModel = process.env.CIRCE_TUNE_JUDGE_MODEL;
   const judge = judgeModel
@@ -565,6 +572,8 @@ async function main(): Promise<void> {
     busLog: args.bus ?? "logs/circe-events.jsonl",
     dry: args.dry,
     component: args.component,
+    lessonsFile,
+    onAdopt: (adoption) => appendLesson(lessonsFile, adoption),
     log: (line) => console.log(line),
   });
   console.log(JSON.stringify(report, null, 2));

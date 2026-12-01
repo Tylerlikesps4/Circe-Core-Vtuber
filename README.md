@@ -592,6 +592,15 @@ now answers a chat line that names her and asks a question first
 (`reason: "direct-question"`) and holds while a direct `/ask` or voice reply is
 in flight.
 
+### Tune lessons (`data/lessons.jsonl`, `src/lessons.ts`)
+
+Every adopted tune change is appended to `data/lessons.jsonl` with its evidence:
+judge scores (current vs winner and the gain), the bus seqs of the chat moments
+it was probed on, the judge's rationale, the version it replaced, and a preview
+of the adopted text. The next `npm run tune` feeds the most recent lessons
+(same component first, bounded to ~1.5k chars) to the proposer. Path override:
+`CIRCE_LESSONS_FILE`.
+
 ## Environment variables (demo)
 
 | Variable | Effect |
