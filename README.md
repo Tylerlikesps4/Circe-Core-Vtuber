@@ -58,6 +58,11 @@ TypeScript runtime for the TTS bridge, animation hooks, and stream-context feed.
 | `src/latency.ts` | Turn timing, p50/p95, token-budget auto-shrink. |
 | `src/fallback.ts` | Fallback ladder: filler/stall lines, backup TTS → caption overlay, chat rate buffer. |
 | `src/napkin.ts` | `data/napkin.md` corrections file. |
+| `src/arbiter.ts` | Speech arbiter: one voice line at a time (queue / drop_if_busy / interrupt, per-source priority). |
+| `src/batcher.ts` | Input batching (quiet gap + max wait) and the barge-in prompt note. |
+| `src/speakable.ts` | Shown vs spoken text split + symbol/emoji/URL speakable pre-pass. |
+| `src/envelope.ts` | Playback-driven lipsync: 20 ms RMS envelope, buffered/smoothed, for the VTS mouth. |
+| `src/manneri.ts` | Anti-repetition tracker: `[VARIETY]` prompt nudge + draft repeat check. |
 | `src/humanizer.ts` | Deterministic AI-ism / tic pass before TTS. |
 | `src/obs.ts` | OBS WebSocket v5 bridge (never switches mid-speech). |
 | `src/dryrun.ts` | Replay a chat log through the pipeline with no live outputs. |
@@ -751,6 +756,50 @@ Lines are `{"user":"alice","message":"hi"}`; bus `chat` events (e.g. lines
 from `logs/circe-events.jsonl`) work too. The shield is on by default in dry
 runs; the critic, humanizer, and fallback ladder follow their env flags.
 
+### Tier 1 voice flow
+
+Five opt-in pieces that make live conversation feel less like a queue of TTS
+files. All default **off**; with every flag unset the pipeline is unchanged.
+
+- **Speech arbiter** (`CIRCE_ARBITER=1`, `src/arbiter.ts`). Exactly one line
+  holds the floor. Each line asks for it with a source tag and a policy:
+  `autopilot` and `system` (filler/stall lines) use `drop_if_busy`; `chat`,
+  `duet` and `voice` `queue` (priority voice 3 > chat/duet 2 > autopilot 1 >
+  system 0); `interrupt` cuts an equal-or-lower line. The autopilot also
+  yields while the floor is held. Streamed replies take the floor per
+  sentence; once a sentence is dropped or cut, the rest of that turn is
+  skipped. Playback children are killed on interrupt (AbortSignal). Drops
+  and interrupts land in the decision log; `GET /arbiter` shows the holder,
+  queue and counters; bus events `arbiter`, `barge-in`.
+- **Input batching + barge-in** (`CIRCE_BATCH=1`, `CIRCE_BARGE_IN=1`,
+  `src/batcher.ts`). Voice turns close after a 300 ms quiet gap, chat lines
+  after 1500 ms, both capped at 4 s since the first input; one batch is one
+  turn (voice → voice chat, chat → autopilot). With barge-in, a voice turn
+  that arrives while she is speaking interrupts the line, and the next brain
+  turn gets an `[INTERRUPTED]` note with the words she actually got out
+  (estimated from played time at her speaking rate).
+- **Shown vs spoken** (`CIRCE_SPEAKABLE=1`, `src/speakable.ts`). Captions
+  (`caption` event, `display` on `speech`) keep `[happy]`, `*actions*`,
+  `(asides)` and `<think>` inner thoughts (shown as parentheses); TTS gets the
+  line without them, then a speakable pass: `50%` → "50 percent", `$5` → "5
+  dollars", `20°C` → "20 degrees Celsius", `2^3` → "2 cubed", `2+2=4` → "2
+  plus 2 equals 4", URLs → "a link", emoji stripped, stray `~` dropped.
+  `[tags]` are turned into cues so the emotion tracker and VTS still see them;
+  `*marker*` cues work as before.
+- **Playback-driven lipsync** (`CIRCE_LIPSYNC_ENVELOPE=1`, `src/envelope.ts`).
+  When a WAV starts playing (espeak/piper/16-bit PCM), its RMS is computed
+  every 20 ms and played against a monotonic clock with a 40 ms buffer, ~30 ms
+  attack / ~70 ms release, a 220 ms hold on underrun and an optional output
+  latency offset (`CIRCE_LIPSYNC_LATENCY_MS`), and injected into the VTS
+  parameter `CIRCE_LIPSYNC_PARAM` (default `MouthOpen`). MP3 output (edge-tts)
+  is skipped (no decoder; `lipsync-envelope` event says so).
+- **Anti-repetition** (`CIRCE_ANTI_REPEAT=1`, `src/manneri.ts`). Tracks her
+  last 8 spoken turns; the prompt gets a `[VARIETY]` block naming repeated
+  openings and overused words, and a non-streamed draft that repeats her (same
+  opening, ≥35% trigram overlap, same topic as the last line, or two overused
+  words) is regenerated once (`anti-repeat` event). Streamed turns get the
+  nudge only. Runs after the speech critic.
+
 ## Environment variables (demo)
 
 | Variable | Effect |
@@ -786,6 +835,12 @@ runs; the critic, humanizer, and fallback ladder follow their env flags.
 | `CIRCE_NAPKIN=1` (+ `CIRCE_NAPKIN_FILE`, `CIRCE_NAPKIN_MAX_CHARS`) | Corrections file read into every prompt. |
 | `CIRCE_HUMANIZER=1` (+ `CIRCE_HUMANIZER_TICS`, `CIRCE_HUMANIZER_RULES`) | Deterministic AI-ism / tic pass before TTS. |
 | `CIRCE_OBS=1` (+ `CIRCE_OBS_HOST/PORT/PASSWORD`, `CIRCE_OBS_*_SCENE`, `CIRCE_OBS_CUE_SCENES`) | OBS WebSocket v5 bridge. |
+| `CIRCE_ARBITER=1` | Speech arbiter: one voice line at a time; autopilot lines drop while busy, chat/duet/voice queue (`GET /arbiter`). |
+| `CIRCE_BATCH=1` (+ `CIRCE_BATCH_VOICE_GAP_MS` 300, `CIRCE_BATCH_CHAT_GAP_MS` 1500, `CIRCE_BATCH_MAX_WAIT_MS` 4000) | Batch voice turns / chat lines into one turn per burst. |
+| `CIRCE_BARGE_IN=1` | A voice turn while she speaks cuts the line off (enables the arbiter) and tells the brain how far she got. |
+| `CIRCE_SPEAKABLE=1` | Captions keep `[tags]`/`*actions*`/`(asides)`/thoughts; TTS reads a cleaned, speakable line. |
+| `CIRCE_LIPSYNC_ENVELOPE=1` (+ `CIRCE_LIPSYNC_PARAM` MouthOpen, `CIRCE_LIPSYNC_LATENCY_MS` 0) | Drive the VTS mouth from the RMS envelope of the WAV being played (needs `CIRCE_VTS_TOKEN`). |
+| `CIRCE_ANTI_REPEAT=1` | Anti-repetition: `[VARIETY]` prompt nudge + one regeneration when a draft repeats her. |
 
 ## Next steps (roadmap)
 

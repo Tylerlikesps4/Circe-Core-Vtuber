@@ -179,3 +179,16 @@ export { ObsBridge, obsAuth } from "./obs.js";
 export type { ObsOptions, ObsSocket, ObsState } from "./obs.js";
 export { parseChatLog, runDryRun } from "./dryrun.js";
 export type { DryRunLine, DryRunReport } from "./dryrun.js";
+
+// Tier 1 voice flow (see docs/CREDITS.md)
+export { DEFAULT_POLICY, DEFAULT_PRIORITY, SpeechArbiter, spokenPrefix } from "./arbiter.js";
+export type { ArbiterOptions, ArbiterState, FloorOutcome, FloorPolicy, FloorRequest, InterruptInfo, SpeechSource } from "./arbiter.js";
+export { InputBatcher, bargeInNote, batchText } from "./batcher.js";
+export type { Batch, BatchInput, BatchSource, BatcherOptions } from "./batcher.js";
+export { makeSpeakable, splitShownSpoken, stripThoughts } from "./speakable.js";
+export type { SpeakableOptions, SpeakableSplit, SpeakableState } from "./speakable.js";
+export { EnvelopeFollower, driveEnvelope, readWavPcm, rmsEnvelope } from "./envelope.js";
+export type { EnvelopeOptions, PcmFormat, WavPcm } from "./envelope.js";
+export { Manneri, repeatFeedback } from "./manneri.js";
+export type { ManneriOptions, RepeatReport } from "./manneri.js";
+export type { LipsyncEnvelopeOptions } from "./runtime.js";
