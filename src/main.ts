@@ -82,6 +82,13 @@ const runtime = new CirceRuntime({
             : {}),
         }
       : undefined,
+  shield:
+    process.env.CIRCE_SHIELD === "1"
+      ? {
+          blockInjection: process.env.CIRCE_SHIELD_BLOCK_INJECTION === "1",
+          ...(process.env.CIRCE_SHIELD_SLURS_FILE ? { slursFile: process.env.CIRCE_SHIELD_SLURS_FILE } : {}),
+        }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
@@ -178,6 +185,9 @@ if (runtime.critic) {
 }
 if (runtime.speechCritic) {
   console.log(`Speech critic: enabled (${speechCriticModel} checks replies before TTS)`);
+}
+if (runtime.shield) {
+  console.log("Shield: enabled (inbound injection/doxxing filter, outbound PII redaction, tool-call guard)");
 }
 if (runtime.tools) {
   console.log("Tools: enabled (brain may query context/mana/memory; set CIRCE_TOOLS=1 to toggle)");

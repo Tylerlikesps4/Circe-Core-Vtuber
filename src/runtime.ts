@@ -13,6 +13,7 @@ import { CirceBrain, BrainOptions } from "./brain.js";
 import { Autopilot, AutopilotOptions } from "./autopilot.js";
 import { EpisodicMemory, MemoryOptions } from "./memory.js";
 import { builtinTools, ToolRegistry } from "./tools.js";
+import type { ToolCallRequest } from "./tools.js";
 import { StreamingSpeech } from "./streamspeak.js";
 import { VisionSampler, VisionOptions } from "./vision.js";
 import { VoiceLoop, VoiceOptions } from "./voice.js";
@@ -28,6 +29,7 @@ import { estimateSpeechMs, wavDurationMs } from "./lipsync.js";
 import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
 import { InvariantMonitor } from "./invariants.js";
 import { DecisionLog } from "./decisions.js";
+import { Shield, ShieldOptions } from "./shield.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -145,6 +147,12 @@ export interface CirceRuntimeOptions {
    * `invariant-violation` events; set false to disable. Default on.
    */
   invariants?: boolean;
+  /**
+   * Shield: sanitize inbound chat/Bluesky/voice turns before the brain
+   * (injection phrasing, doxxing, slur hook), replies before TTS, and reject
+   * off-schema tool calls. `true` uses defaults.
+   */
+  shield?: ShieldOptions | boolean;
 }
 
 export interface ProcessedReply {
@@ -207,6 +215,7 @@ export class CirceRuntime {
   readonly invariants: InvariantMonitor | null;
   /** Why she acted unprompted (autopilot, goals, ...); GET /decisions + dashboard. */
   readonly decisions: DecisionLog;
+  readonly shield: Shield | null;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -217,6 +226,7 @@ export class CirceRuntime {
     this.logFile = options.logFile ?? "logs/circe-events.jsonl";
     this.bus = new EventBus({ logFile: this.logFile });
     this.decisions = new DecisionLog(this.bus);
+    this.shield = options.shield ? new Shield(options.shield === true ? {} : options.shield) : null;
     this.mana = new ManaPool(options.mana ?? {});
     this.memory = new EpisodicMemory(options.memory ?? {});
     this.streamDefault = options.stream ?? false;
@@ -287,6 +297,7 @@ export class CirceRuntime {
       viewers: this.viewers,
       voiceChat: this.voiceChat ? () => this.voiceChat?.status ?? null : undefined,
       decisions: (limit) => this.decisions.list(limit),
+      ...(options.shield ? { onInbound: (user: string, message: string) => this.screen("http", user, message) } : {}),
       routes: this.routes,
       onReply: (text) => this.processReply(text),
       onRecap: () => this.recap({ store: true }),
@@ -356,28 +367,31 @@ export class CirceRuntime {
         this.vtube.handleCue(event as unknown as AnimationCue);
       } else if (event.type === "twitch-message" && this.twitch) {
         const user = typeof event.user === "string" ? event.user : "anon";
-        const message = typeof event.message === "string" ? event.message : "";
+        const message = this.screen("twitch", user, typeof event.message === "string" ? event.message : "");
+        if (message === null) return;
         if (message) this.stream.pushChat(user, message);
         this.autopilot?.note(user, message);
         const profile = this.viewers.recordMessage(user, message);
         this.bus.emit("viewer-update", { user: profile.user, profile });
       } else if (event.type === "youtube-message" && this.youtube) {
         const user = typeof event.user === "string" ? event.user : "anon";
-        const message = typeof event.message === "string" ? event.message : "";
+        const message = this.screen("youtube", user, typeof event.message === "string" ? event.message : "");
+        if (message === null) return;
         if (message) this.stream.pushChat(user, message);
         this.autopilot?.note(user, message);
         const profile = this.viewers.recordMessage(user, message);
         this.bus.emit("viewer-update", { user: profile.user, profile });
       } else if (event.type === "bluesky-message" && this.bluesky) {
         const user = typeof event.user === "string" ? event.user : "anon";
-        const message = typeof event.message === "string" ? event.message : "";
+        const message = this.screen("bluesky", user, typeof event.message === "string" ? event.message : "");
+        if (message === null) return;
         if (message) this.stream.pushChat(user, message);
         this.autopilot?.note(user, message);
         const profile = this.viewers.recordMessage(user, message);
         this.bus.emit("viewer-update", { user: profile.user, profile });
       } else if (event.type === "voice-turn") {
         const user = typeof event.speaker === "string" ? event.speaker : "Master";
-        const message = typeof event.text === "string" ? event.text : "";
+        const message = this.screen("voice", user, typeof event.text === "string" ? event.text : "") ?? "";
         if (message) {
           this.stream.pushChat(user, message);
           this.autopilot?.note(user, message);
@@ -414,6 +428,27 @@ export class CirceRuntime {
         }
       }
     });
+  }
+
+  /**
+   * Inbound shield gate: the sanitized message, or null when it must be
+   * dropped. Pass-through when the shield is off.
+   */
+  screen(source: string, user: string, message: string): string | null {
+    if (!this.shield) return message;
+    const result = this.shield.inbound(message);
+    if (result.flags.length > 0) {
+      this.bus.emit("shield", { direction: "in", source, user, flags: result.flags, blocked: result.blocked });
+    }
+    return result.blocked ? null : result.text;
+  }
+
+  /** Outbound shield gate for anything about to be spoken. */
+  private screenOut(text: string): string {
+    if (!this.shield) return text;
+    const result = this.shield.outbound(text);
+    if (result.flags.length > 0) this.bus.emit("shield", { direction: "out", flags: result.flags });
+    return result.text;
   }
 
   /** Run a direct (user-initiated) reply; the autopilot yields while any is in flight. */
@@ -459,6 +494,7 @@ export class CirceRuntime {
   }
 
   async processReply(reply: string): Promise<ProcessedReply> {
+    reply = this.screenOut(reply);
     const parsed = parseReply(reply, { wpm: this.wpm });
     const estimated = estimateSpeechMs(parsed.speech, this.wpm);
     if (parsed.speech) {
@@ -542,6 +578,7 @@ export class CirceRuntime {
       answer = await this.brain.askWithTools(userMessage, context, {
         tools: this.tools,
         persona,
+        ...(this.shield ? { guard: (call: ToolCallRequest) => this.shield!.toolCall(call) } : {}),
         onTool: (call, outcome) => {
           this.bus.emit("tool-call", { tool: call.tool, args: call.args });
           if (outcome.ok) {
@@ -614,7 +651,11 @@ export class CirceRuntime {
 
     this.bus.emit("stream-start", {});
     const speaker = new StreamingSpeech({
-      speak: async (sentence) => {
+      speak: async (raw) => {
+        const sentence = this.screenOut(raw);
+        if (!sentence) {
+          return { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: "removed by shield" };
+        }
         if (this.speechCritic && this.brain) {
           // Streaming cannot wait for a model round-trip per sentence: rules only.
           const verdict = ruleCheck(sentence, {

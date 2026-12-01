@@ -65,6 +65,8 @@ export interface StreamFeedOptions {
   onTts?: (text: string, voice?: string) => Promise<TtsAudio>;
   /** Max characters accepted by POST /tts (default 1000). */
   maxTtsChars?: number;
+  /** Inbound filter for POST /chat (the shield): sanitized text, or null to reject. */
+  onInbound?: (user: string, message: string) => string | null;
   /** Decision log: enables GET /decisions (why she acted unprompted). */
   decisions?: (limit?: number) => Decision[];
   /**
@@ -165,6 +167,7 @@ export class StreamContextFeed {
   private readonly maxTtsChars: number;
   private readonly decisions: ((limit?: number) => Decision[]) | null;
   private readonly routes: ExtraRoute[];
+  private readonly onInbound: ((user: string, message: string) => string | null) | null;
   private params: Record<string, number> = {};
   private face: Record<string, unknown> | null = null;
 
@@ -189,6 +192,7 @@ export class StreamContextFeed {
     this.maxTtsChars = options.maxTtsChars ?? 1000;
     this.decisions = options.decisions ?? null;
     this.routes = options.routes ?? [];
+    this.onInbound = options.onInbound ?? null;
     this.bus.on((event) => this.broadcast(event));
     this.bus.on((event) => {
       if (event.type === "vtube-param" && typeof event.name === "string") {
@@ -502,7 +506,12 @@ export class StreamContextFeed {
         this.sendJson(res, 400, { ok: false, error: "message required" });
         return;
       }
-      this.sendJson(res, 200, { ok: true, message: this.pushChat(user, message) });
+      const screened = this.onInbound ? this.onInbound(user, message) : message;
+      if (screened === null) {
+        this.sendJson(res, 422, { ok: false, error: "message rejected by shield" });
+        return;
+      }
+      this.sendJson(res, 200, { ok: true, message: this.pushChat(user, screened) });
       return;
     }
 

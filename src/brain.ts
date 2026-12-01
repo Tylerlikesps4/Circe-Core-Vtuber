@@ -84,6 +84,11 @@ export interface AskToolsOptions {
   onTool?: (call: ToolCallRequest, outcome: ToolOutcome) => void;
   /** Persona override for this call; falls back to the brain's persona. */
   persona?: Persona;
+  /**
+   * Pre-flight guard (e.g. the shield): return an error string to reject an
+   * off-schema call before the registry runs it; the error is fed back to the model.
+   */
+  guard?: (call: ToolCallRequest) => string | null;
 }
 
 export interface BrainTurn {
@@ -263,7 +268,10 @@ export class CirceBrain {
         this.recordTurn({ role: "user", content: userMessage }, { role: "assistant", content: text });
         return text;
       }
-      const outcome = await opts.tools.call(call.tool, call.args);
+      const rejected = opts.guard?.(call) ?? null;
+      const outcome: ToolOutcome = rejected
+        ? { ok: false, error: `rejected: ${rejected}` }
+        : await opts.tools.call(call.tool, call.args);
       opts.onTool?.(call, outcome);
       messages.push(
         { role: "assistant", content: text },

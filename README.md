@@ -624,6 +624,24 @@ latest in a **Why she acted** card next to the mana meter. Always on (it only
 observes). The stream feed also gained a small `routes` hook that optional
 features use to add their own JSON endpoints.
 
+### Shield (`src/shield.ts`)
+
+`CIRCE_SHIELD=1` (runtime option `shield`) sanitizes every inbound turn —
+Twitch, YouTube, Bluesky, voice, and `POST /chat` — before it reaches the
+context, autopilot, or brain: control/zero-width characters stripped, length
+capped (500), prompt-injection phrasing ("ignore your instructions", "you are
+now…", fake `<|im_start|>` / `[INST]` / `system:` role tags, "reveal your
+prompt") replaced with `[instruction removed]`, and doxxing (emails, phone
+numbers, street addresses, IPs, SSN-like ids) redacted. Replies are sanitized
+again right before TTS (personal data, leaked `[STREAM CONTEXT]`-style blocks).
+In tool mode, off-schema envelopes (bad names, nested objects, oversized or
+instruction-like arguments) are rejected before the registry runs them and the
+rejection is fed back to the model. A `shield` bus event records each hit.
+
+- `CIRCE_SHIELD_BLOCK_INJECTION=1` drops injected messages entirely instead of neutralizing them.
+- `CIRCE_SHIELD_SLURS_FILE=path` — newline list of words (no list ships with the
+  repo); matching messages are blocked (light leetspeak folding).
+
 ## Environment variables (demo)
 
 | Variable | Effect |
