@@ -128,6 +128,15 @@ const runtime = new CirceRuntime({
           ...(process.env.CIRCE_NAPKIN_MAX_CHARS ? { maxChars: Number(process.env.CIRCE_NAPKIN_MAX_CHARS) || 1200 } : {}),
         }
       : undefined,
+  humanizer:
+    process.env.CIRCE_HUMANIZER === "1"
+      ? {
+          ...(process.env.CIRCE_HUMANIZER_RULES ? { rulesFile: process.env.CIRCE_HUMANIZER_RULES } : {}),
+          ...(process.env.CIRCE_HUMANIZER_TICS
+            ? { tics: process.env.CIRCE_HUMANIZER_TICS.split(",").map((t) => t.trim()).filter(Boolean) }
+            : {}),
+        }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"

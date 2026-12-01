@@ -42,6 +42,7 @@ import {
   withStall,
 } from "./fallback.js";
 import { addCorrection, napkinPrompt } from "./napkin.js";
+import { Humanizer, HumanizerOptions } from "./humanizer.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -184,6 +185,12 @@ export interface CirceRuntimeOptions {
    * bounded `[NAPKIN]` block; add via POST /napkin, the CLI, or the napkin_add tool.
    */
   napkin?: { file?: string; maxChars?: number };
+  /**
+   * Humanizer: deterministic rewrite before TTS that strips AI-isms ("delve",
+   * "as an AI language model") and caps repeated tics. `true` uses defaults
+   * (the persona's verbal tic is capped automatically).
+   */
+  humanizer?: HumanizerOptions | boolean;
 }
 
 export interface ProcessedReply {
@@ -255,6 +262,7 @@ export class CirceRuntime {
   private readonly napkinFile: string | null;
   private readonly napkinMaxChars: number;
   private napkinBlock = "";
+  readonly humanizer: Humanizer | null;
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -291,6 +299,17 @@ export class CirceRuntime {
     const persona: Persona =
       typeof options.persona === "string" ? resolvePersona(options.persona) : options.persona ?? DEFAULT_PERSONA;
     this.activePersona = persona;
+    const humanizerOptions: HumanizerOptions | null =
+      options.humanizer === true ? {} : options.humanizer ? options.humanizer : null;
+    this.humanizer = humanizerOptions
+      ? new Humanizer({
+          ...humanizerOptions,
+          tics: [
+            ...(humanizerOptions.tics ?? []),
+            ...(this.activePersona?.verbalTic ? [this.activePersona.verbalTic] : []),
+          ],
+        })
+      : null;
     this.vision = options.vision ? new VisionSampler(options.vision, this.bus) : null;
     this.voice = options.voice ? new VoiceLoop(options.voice, this.bus) : null;
     this.voiceChat = options.voiceChat
@@ -558,12 +577,20 @@ export class CirceRuntime {
     return entry;
   }
 
-  /** Outbound shield gate for anything about to be spoken. */
+  /** Outbound gate for anything about to be spoken: shield, then humanizer. */
   private screenOut(text: string): string {
-    if (!this.shield) return text;
-    const result = this.shield.outbound(text);
-    if (result.flags.length > 0) this.bus.emit("shield", { direction: "out", flags: result.flags });
-    return result.text;
+    let out = text;
+    if (this.shield) {
+      const result = this.shield.outbound(out);
+      if (result.flags.length > 0) this.bus.emit("shield", { direction: "out", flags: result.flags });
+      out = result.text;
+    }
+    if (this.humanizer && out) {
+      const result = this.humanizer.apply(out);
+      if (result.fired.length > 0) this.bus.emit("humanizer", { fired: result.fired });
+      out = result.text;
+    }
+    return out;
   }
 
   /** Run a direct (user-initiated) reply; the autopilot yields while any is in flight. */

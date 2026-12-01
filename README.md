@@ -685,6 +685,21 @@ curl -X POST localhost:8788/napkin -d '{"text":"Never spoil boss fights."}'
 or let Circe add one herself in tool mode (`napkin_add`). Duplicates are
 ignored. `CIRCE_NAPKIN_FILE` overrides the path.
 
+### Humanizer (`src/humanizer.ts`)
+
+`CIRCE_HUMANIZER=1` runs a deterministic rewrite on every line right before TTS
+(after the shield): assistant-speak is removed ("as an AI language model",
+"I'd be happy to help", "great question", "it's important to note that",
+"certainly!"), stock AI words become plain ones (delve → dig, tapestry → mix,
+leverage/utilize → use, seamless → smooth, furthermore/moreover → also),
+stuttered repeats collapse, and each tic is capped at one per line (the active
+persona's verbal tic is capped automatically; add more with
+`CIRCE_HUMANIZER_TICS="My Little Piglets,heart"`). No model call.
+
+Customize with `CIRCE_HUMANIZER_RULES=path.json`:
+`{ "disable": ["as-an-ai"], "rules": [{ "id": "hype", "pattern": "\\bgame-changer\\b", "replace": "big deal" }], "tics": ["oink"] }`.
+Invalid regexes are skipped, never fatal.
+
 ## Environment variables (demo)
 
 | Variable | Effect |
