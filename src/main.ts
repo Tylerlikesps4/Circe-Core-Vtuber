@@ -34,6 +34,14 @@ const personaId = process.env.CIRCE_PERSONA;
 const personaConfigDir = process.env.CIRCE_CONFIG_DIR ?? "config";
 const configPrompt = configSystemPrompt(personaConfigDir);
 
+/** A non-negative ms value from the environment, or undefined when unset/invalid. */
+function envMs(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 const runtime = new CirceRuntime({
   port: Number(process.env.CIRCE_PORT) || 8788,
   host: process.env.CIRCE_HOST || undefined,
@@ -155,6 +163,26 @@ const runtime = new CirceRuntime({
         }
       : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
+  // Tier 1 voice flow (all opt-in; see "Tier 1 voice flow" in the README).
+  arbiter: process.env.CIRCE_ARBITER === "1",
+  bargeIn: process.env.CIRCE_BARGE_IN === "1",
+  batch:
+    process.env.CIRCE_BATCH === "1"
+      ? {
+          ...(envMs("CIRCE_BATCH_VOICE_GAP_MS") !== undefined ? { voiceGapMs: envMs("CIRCE_BATCH_VOICE_GAP_MS") } : {}),
+          ...(envMs("CIRCE_BATCH_CHAT_GAP_MS") !== undefined ? { chatGapMs: envMs("CIRCE_BATCH_CHAT_GAP_MS") } : {}),
+          ...(envMs("CIRCE_BATCH_MAX_WAIT_MS") !== undefined ? { maxWaitMs: envMs("CIRCE_BATCH_MAX_WAIT_MS") } : {}),
+        }
+      : undefined,
+  speakable: process.env.CIRCE_SPEAKABLE === "1",
+  lipsyncEnvelope:
+    process.env.CIRCE_LIPSYNC_ENVELOPE === "1"
+      ? {
+          ...(process.env.CIRCE_LIPSYNC_PARAM ? { param: process.env.CIRCE_LIPSYNC_PARAM } : {}),
+          ...(envMs("CIRCE_LIPSYNC_LATENCY_MS") !== undefined ? { latencyMs: envMs("CIRCE_LIPSYNC_LATENCY_MS") } : {}),
+        }
+      : undefined,
+  antiRepeat: process.env.CIRCE_ANTI_REPEAT === "1",
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
       ? {
@@ -286,6 +314,17 @@ if (runtime.goals.status().pending.length > 0 || runtime.goals.active()) {
 if (runtime.recapOnStop) {
   console.log("Recaps: enabled (session recap written to memory on shutdown)");
 }
+if (runtime.arbiter) {
+  console.log(
+    `Speech arbiter: enabled (one line at a time${process.env.CIRCE_BARGE_IN === "1" ? "; barge-in on voice turns" : ""}; GET /arbiter)`,
+  );
+}
+if (runtime.batcher) console.log("Input batching: enabled (voice/chat bursts become one turn)");
+if (process.env.CIRCE_SPEAKABLE === "1") console.log("Speakable: enabled (captions keep stage directions; TTS reads clean text)");
+if (process.env.CIRCE_LIPSYNC_ENVELOPE === "1") {
+  console.log(`Lipsync envelope: enabled (${runtime.vtube ? "drives the VTS mouth from played WAV audio" : "needs CIRCE_VTS_TOKEN to drive the mouth"})`);
+}
+if (runtime.manneri) console.log("Anti-repeat: enabled ([VARIETY] nudge + one regeneration on repeated drafts)");
 if (runtime.autopilot) {
   console.log("Autopilot: enabled (reacts to chat on her own)");
 } else if (runtime.brain) {
