@@ -41,6 +41,7 @@ import {
   speakWithFallback,
   withStall,
 } from "./fallback.js";
+import { addCorrection, napkinPrompt } from "./napkin.js";
 import type { ExtraRoute } from "./stream.js";
 
 export interface CirceRuntimeOptions {
@@ -178,6 +179,11 @@ export interface CirceRuntimeOptions {
   fallback?: FallbackOptions;
   /** Buffer inbound Twitch/YouTube/Bluesky chat through a token bucket. */
   chatRate?: RateBufferOptions;
+  /**
+   * Napkin: corrections file (data/napkin.md) read into every brain prompt as a
+   * bounded `[NAPKIN]` block; add via POST /napkin, the CLI, or the napkin_add tool.
+   */
+  napkin?: { file?: string; maxChars?: number };
 }
 
 export interface ProcessedReply {
@@ -246,6 +252,9 @@ export class CirceRuntime {
   private readonly fallback: FallbackOptions | null;
   private readonly fillers: LinePicker;
   private readonly stalls: LinePicker;
+  private readonly napkinFile: string | null;
+  private readonly napkinMaxChars: number;
+  private napkinBlock = "";
   /** Direct replies (POST /ask, voice chat) in flight; the autopilot yields to them. */
   private directDepth = 0;
   /** Extra HTTP routes registered by optional features (shared with the stream feed). */
@@ -261,6 +270,9 @@ export class CirceRuntime {
     this.fallback = options.fallback ?? null;
     this.fillers = new LinePicker(options.fallback?.fillerLines?.length ? options.fallback.fillerLines : DEFAULT_FILLER_LINES);
     this.stalls = new LinePicker(options.fallback?.stallLines?.length ? options.fallback.stallLines : DEFAULT_STALL_LINES);
+    this.napkinFile = options.napkin ? options.napkin.file ?? "data/napkin.md" : null;
+    this.napkinMaxChars = options.napkin?.maxChars ?? 1200;
+    if (this.napkinFile) this.napkinBlock = napkinPrompt(this.napkinFile, this.napkinMaxChars);
     this.chatBuffer = options.chatRate
       ? new RateBuffer((item) => this.ingest(item.user, item.message), options.chatRate, (dropped) =>
           this.bus.emit("chat-dropped", { dropped }),
@@ -359,6 +371,20 @@ export class CirceRuntime {
           }
         : {}),
     });
+    if (this.napkinFile) {
+      this.routes.push(
+        { method: "GET", path: "/napkin", handle: () => ({ status: 200, body: { ok: true, prompt: this.napkinBlock } }) },
+        {
+          method: "POST",
+          path: "/napkin",
+          handle: (body) => {
+            const text = typeof body.text === "string" ? body.text : "";
+            if (!text.trim()) return { status: 400, body: { ok: false, error: "text required" } };
+            return { status: 200, body: { ok: true, added: this.addNapkin(text, "http") } };
+          },
+        },
+      );
+    }
     this.routes.push({
       method: "GET",
       path: "/latency",
@@ -378,6 +404,7 @@ export class CirceRuntime {
               recallGraph: (query, limit) => this.memory.graphRecall(query, limit),
               related: (tag, limit) => this.memory.relatedTags(tag, limit),
               remember: (text, tags) => this.memory.remember(text, tags),
+              ...(this.napkinFile ? { napkin: (text: string) => this.addNapkin(text, "tool") } : {}),
               goals: {
                 status: () => this.goals.status(),
                 advance: (reason) => this.advanceGoalStep(reason),
@@ -520,6 +547,17 @@ export class CirceRuntime {
     return { answer: line, processed };
   }
 
+  /** Add a napkin correction and refresh the cached prompt block. */
+  addNapkin(text: string, source = "manual"): { date: string; text: string } | null {
+    if (!this.napkinFile) return null;
+    const entry = addCorrection(this.napkinFile, text);
+    if (entry) {
+      this.napkinBlock = napkinPrompt(this.napkinFile, this.napkinMaxChars);
+      this.bus.emit("napkin", { text: entry.text, source });
+    }
+    return entry;
+  }
+
   /** Outbound shield gate for anything about to be spoken. */
   private screenOut(text: string): string {
     if (!this.shield) return text;
@@ -645,6 +683,7 @@ export class CirceRuntime {
       this.contextPrompt(),
       await this.manaPrompt(),
       this.emotion.toPrompt(),
+      this.napkinBlock,
       this.goalPrompt(),
       user ? this.viewers.renderPrompt(user) : "",
       this.memory.renderGraph(userMessage),
@@ -761,6 +800,7 @@ export class CirceRuntime {
       this.contextPrompt(),
       await this.manaPrompt(),
       this.emotion.toPrompt(),
+      this.napkinBlock,
       this.goalPrompt(),
       user ? this.viewers.renderPrompt(user) : "",
       this.memory.renderGraph(userMessage),

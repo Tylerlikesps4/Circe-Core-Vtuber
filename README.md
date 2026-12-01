@@ -670,6 +670,21 @@ going silent:
 
 Without the flag, failures behave exactly as before.
 
+### Napkin (`data/napkin.md`, `src/napkin.ts`)
+
+`CIRCE_NAPKIN=1` keeps a running "mistakes not to repeat" file. Each line is a
+dated one-sentence correction; the newest entries are read into every brain
+prompt as a bounded `[NAPKIN]` block (`CIRCE_NAPKIN_MAX_CHARS`, default 1200),
+refreshed as soon as a correction is added. Add corrections with:
+
+```bash
+npm run napkin -- "Master's cat is Mochi, not Mocha."   # CLI (no args = print the block)
+curl -X POST localhost:8788/napkin -d '{"text":"Never spoil boss fights."}'
+```
+
+or let Circe add one herself in tool mode (`napkin_add`). Duplicates are
+ignored. `CIRCE_NAPKIN_FILE` overrides the path.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

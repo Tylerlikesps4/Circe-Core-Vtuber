@@ -121,6 +121,13 @@ const runtime = new CirceRuntime({
     process.env.CIRCE_CHAT_RATE
       ? { perSecond: Math.max(0.1, Number(process.env.CIRCE_CHAT_RATE) || 2) }
       : undefined,
+  napkin:
+    process.env.CIRCE_NAPKIN === "1"
+      ? {
+          file: process.env.CIRCE_NAPKIN_FILE ?? "data/napkin.md",
+          ...(process.env.CIRCE_NAPKIN_MAX_CHARS ? { maxChars: Number(process.env.CIRCE_NAPKIN_MAX_CHARS) || 1200 } : {}),
+        }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap:
     process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
