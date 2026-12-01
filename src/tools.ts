@@ -43,6 +43,8 @@ export interface ToolContext {
     status: () => unknown;
     advance: (reason?: string) => unknown;
   };
+  /** Optional napkin (data/napkin.md): store a correction to remember next session. */
+  napkin?: (text: string) => unknown;
   /** Optional viewer registry interface for inspecting chatter profiles, notes, and affinity. */
   viewers?: {
     profile: (user: string) => unknown;
@@ -124,6 +126,21 @@ export function builtinTools(ctx: ToolContext): CirceTool[] {
       }),
     },
   ];
+
+  if (ctx.napkin) {
+    tools.push({
+      name: "napkin_add",
+      description:
+        "Write down a correction you must remember next stream (a mistake you made, a fact Master corrected). One short sentence.",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string", description: "The correction, one sentence" } },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      run: ({ text }) => ({ added: ctx.napkin!(String(text)) }),
+    });
+  }
 
   if (ctx.goals) {
     tools.push(

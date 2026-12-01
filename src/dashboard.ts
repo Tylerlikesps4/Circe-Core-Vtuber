@@ -51,6 +51,16 @@ export function dashboardHtml(): string {
   </section>
 
   <section class="card">
+    <h2>Latency</h2>
+    <div id="latency" class="hint">no timed turns yet</div>
+  </section>
+
+  <section class="card">
+    <h2>Why she acted</h2>
+    <div id="decisions" class="chat hint">no unprompted actions yet</div>
+  </section>
+
+  <section class="card">
     <h2>Live avatars</h2>
     <div id="params" class="hint">no VTube Studio data</div>
   </section>
@@ -318,6 +328,45 @@ export function dashboardHtml(): string {
       }
       host.appendChild(line);
     });
+  }
+
+  function renderDecisions(list) {
+    var host = $("decisions");
+    if (!list || list.length === 0) return;
+    host.className = "chat";
+    host.innerHTML = "";
+    list.slice(0, 12).forEach(function (d) {
+      var line = el("div");
+      line.appendChild(el("span", "type", new Date(d.ts).toLocaleTimeString() + " " + d.actor));
+      line.appendChild(document.createTextNode(d.action + " — " + d.reason));
+      host.appendChild(line);
+    });
+  }
+
+  function renderLatency(l) {
+    if (!l || !l.count) return;
+    var host = $("latency");
+    host.className = "";
+    host.innerHTML = "";
+    host.appendChild(row("chat → audio", l.total.p50 + " / " + l.total.p95 + " ms (p50 / p95)"));
+    host.appendChild(row("chat → brain", l.chatToBrain.p50 + " / " + l.chatToBrain.p95 + " ms"));
+    host.appendChild(row("brain → 1st sentence", l.brainToFirstSentence.p50 + " / " + l.brainToFirstSentence.p95 + " ms"));
+    host.appendChild(row("1st sentence → audio", l.firstSentenceToAudio.p50 + " / " + l.firstSentenceToAudio.p95 + " ms"));
+    host.appendChild(row("Budget", l.budgetMs + " ms" + (l.overBudget ? " — OVER" : "") + (l.maxTokens ? " · " + l.maxTokens + " tokens" : "")));
+  }
+
+  function loadLatency() {
+    fetch("/latency")
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.ok) renderLatency(d); })
+      .catch(function () {});
+  }
+
+  function loadDecisions() {
+    fetch("/decisions?limit=12")
+      .then(function (r) { return r.json(); })
+      .then(function (d) { if (d.ok) renderDecisions(d.decisions); })
+      .catch(function () {});
   }
 
   async function refresh() {
@@ -603,6 +652,12 @@ export function dashboardHtml(): string {
     if (event.type === "game-action" || event.type === "game-commentary" || event.type === "game-error") {
       renderGameEvent(event);
     }
+    if (event.type === "decision") {
+      loadDecisions();
+    }
+    if (event.type === "latency") {
+      loadLatency();
+    }
     if (event.type === "viewer-update") {
       fetch("/viewers?sort=messages&limit=15")
         .then(function (r) { return r.json(); })
@@ -620,6 +675,7 @@ export function dashboardHtml(): string {
     if (event.type === "tool-call") bits.push("tool " + event.tool + " " + JSON.stringify(event.args || {}));
     if (event.type === "tool-result") bits.push("tool " + event.tool + " -> " + JSON.stringify(event.result).slice(0, 60));
     if (event.type === "tool-error") bits.push("tool " + event.tool + " failed: " + event.error);
+    if (event.type === "decision") bits.push(event.actor + ": " + event.action + " (" + event.reason + ")");
     if (event.type === "stream-start") bits.push("stream started");
     if (event.type === "stream-end") bits.push("stream ended");
     if (event.type === "goal-step") bits.push("step " + (Number(event.index) + 1) + "/" + event.totalSteps + (event.reason ? " (" + event.reason + ")" : ""));
@@ -634,6 +690,8 @@ export function dashboardHtml(): string {
   };
 
   refresh();
+  loadDecisions();
+  loadLatency();
   setInterval(refresh, 5000);
 })();
 </script>

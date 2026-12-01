@@ -84,6 +84,11 @@ export interface AskToolsOptions {
   onTool?: (call: ToolCallRequest, outcome: ToolOutcome) => void;
   /** Persona override for this call; falls back to the brain's persona. */
   persona?: Persona;
+  /**
+   * Pre-flight guard (e.g. the shield): return an error string to reject an
+   * off-schema call before the registry runs it; the error is fed back to the model.
+   */
+  guard?: (call: ToolCallRequest) => string | null;
 }
 
 export interface BrainTurn {
@@ -158,6 +163,47 @@ export class CirceBrain {
     const source = persona ?? this.activePersona ?? this.options;
     const prompt = source.systemPrompt;
     return (prompt ?? DEFAULT_PERSONA.systemPrompt).trim();
+  }
+
+  private tokenBudget?: number;
+
+  /** Current max_tokens per completion (latency budget may lower it). */
+  maxTokens(): number {
+    return this.tokenBudget ?? this.options.maxTokens ?? 256;
+  }
+
+  /** Configured max_tokens before any latency shrink. */
+  baseMaxTokens(): number {
+    return this.options.maxTokens ?? 256;
+  }
+
+  /** Override max_tokens for subsequent calls (latency budget). */
+  setMaxTokens(tokens: number): void {
+    this.tokenBudget = Math.max(1, Math.floor(tokens));
+  }
+
+  /** The system prompt the next turn would use (persona, then option, then default). */
+  effectiveSystemPrompt(persona?: Persona): string {
+    return this.systemPrompt(persona);
+  }
+
+  /**
+   * Regenerate the most recent reply with corrective feedback (used by the
+   * speech critic). The last user/assistant pair is excluded from the history
+   * sent to the model, and the new answer replaces the last assistant turn in
+   * memory (the persisted JSONL keeps the original line).
+   */
+  async redraft(userMessage: string, extraContext: string, feedback: string, persona?: Persona): Promise<string> {
+    const system = this.systemPrompt(persona);
+    const context = [extraContext.trim(), feedback.trim()].filter(Boolean).join("\n\n");
+    const last = this.history[this.history.length - 1];
+    const prior = last?.role === "assistant" ? this.history.slice(0, -2) : this.history;
+    const messages: LlmMessage[] = [{ role: "system", content: context ? `${system}\n\n${context}` : system }];
+    for (const turn of prior.slice(-(this.options.maxHistory ?? 24))) messages.push(turn);
+    messages.push({ role: "user", content: this.userContent(userMessage) });
+    const answer = await this.complete(messages, persona);
+    if (last?.role === "assistant") this.history[this.history.length - 1] = { role: "assistant", content: answer };
+    return answer;
   }
 
   /** Effective LLM config: persona-scoped overrides layered over the base options. */
@@ -239,7 +285,10 @@ export class CirceBrain {
         this.recordTurn({ role: "user", content: userMessage }, { role: "assistant", content: text });
         return text;
       }
-      const outcome = await opts.tools.call(call.tool, call.args);
+      const rejected = opts.guard?.(call) ?? null;
+      const outcome: ToolOutcome = rejected
+        ? { ok: false, error: `rejected: ${rejected}` }
+        : await opts.tools.call(call.tool, call.args);
       opts.onTool?.(call, outcome);
       messages.push(
         { role: "assistant", content: text },
@@ -320,7 +369,7 @@ export class CirceBrain {
           model: llm.model,
           messages,
           temperature: this.options.temperature ?? 0.8,
-          max_tokens: this.options.maxTokens ?? 256,
+          max_tokens: this.maxTokens(),
           stream: false,
         }),
         signal: controller.signal,
@@ -367,7 +416,7 @@ export class CirceBrain {
           model: llm.model,
           messages,
           temperature: this.options.temperature ?? 0.8,
-          max_tokens: this.options.maxTokens ?? 256,
+          max_tokens: this.maxTokens(),
           stream: true,
         }),
         signal: controller.signal,

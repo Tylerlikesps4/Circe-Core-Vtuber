@@ -1,0 +1,5 @@
+invariant	source	sha256	status	description
+emotion-intensity	src/emotion.ts	de6a5f86c696d18bde3305e6586e2992c5e95486f939ff08e9b5e25d0738509f	ok	emotion intensity stays finite in [0,1]
+viewer-affinity	src/viewers.ts	ac7a7f5b75c737631f4bab0971d3648ddb6c340a4c0001e13ce65f905c553c3f	ok	viewer affinity stays an integer in [-100,100]
+voicechat-min-gap	src/voicechat.ts	9daecea8f6139dd725dcbe49992c2777fa7f9b6272026f561b9c9a908a4fbd85	ok	voice chat never starts two replies within minGapMs
+autopilot-yield	src/autopilot.ts	861eb883bccb25191bb717162e546fd08f943fcfdbed72c551dac3e63671ea0f	ok	autopilot never fires while a direct reply is in flight

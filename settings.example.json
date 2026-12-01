@@ -1,8 +1,40 @@
 {
   "agentModels": {
-    "circe-model": { "model": "deepseek-v4-pro" }
+    "circe-model": {
+      "model": "deepseek-v4-pro"
+    }
   },
   "agentRouting": {
     "circe": "circe-model"
+  },
+  "circeEnv": {
+    "CIRCE_CONFIG_DIR": "config",
+    "CIRCE_TUNE_JUDGE_MODEL": "",
+    "CIRCE_SPEECH_CRITIC_MODEL": "",
+    "CIRCE_SPEECH_CRITIC_TIMEOUT_MS": "1500",
+    "CIRCE_RECAP_EVIDENCE": "0",
+    "CIRCE_SHIELD": "0",
+    "CIRCE_SHIELD_BLOCK_INJECTION": "0",
+    "CIRCE_SHIELD_SLURS_FILE": "",
+    "CIRCE_LATENCY_AUTOSHRINK": "0",
+    "CIRCE_LATENCY_BUDGET_MS": "4000",
+    "CIRCE_FALLBACK": "0",
+    "CIRCE_FALLBACK_STALL_MS": "2500",
+    "CIRCE_TTS_BACKUP": "",
+    "CIRCE_VTS_IDLE_HOTKEY": "",
+    "CIRCE_CHAT_RATE": "",
+    "CIRCE_NAPKIN": "0",
+    "CIRCE_NAPKIN_MAX_CHARS": "1200",
+    "CIRCE_HUMANIZER": "0",
+    "CIRCE_HUMANIZER_TICS": "",
+    "CIRCE_HUMANIZER_RULES": "",
+    "CIRCE_OBS": "0",
+    "CIRCE_OBS_HOST": "127.0.0.1",
+    "CIRCE_OBS_PORT": "4455",
+    "CIRCE_OBS_PASSWORD": "",
+    "CIRCE_OBS_BRB_SCENE": "",
+    "CIRCE_OBS_EMERGENCY_SCENE": "",
+    "CIRCE_OBS_DEFAULT_SCENE": "",
+    "CIRCE_OBS_CUE_SCENES": ""
   }
 }

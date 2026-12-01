@@ -1,6 +1,10 @@
 import { CirceRuntime } from "./runtime.js";
+import { applySettingsEnv } from "./settings.js";
 import { goalChatVolume, goalDistinctChatters } from "./goals.js";
-import { DEFAULT_PERSONA } from "./persona.js";
+import { DEFAULT_PERSONA, configSystemPrompt } from "./persona.js";
+
+// circe.settings.json (optional) fills unset CIRCE_* env vars before anything reads them.
+applySettingsEnv();
 
 const vtubeToken = process.env.CIRCE_VTS_TOKEN;
 const twitchChannels = (process.env.CIRCE_TWITCH_CHANNELS ?? "")
@@ -19,11 +23,16 @@ const llmKey = process.env.CIRCE_LLM_KEY;
 const criticUrl = process.env.CIRCE_CRITIC_URL ?? llmUrl;
 const criticModel = process.env.CIRCE_CRITIC_MODEL ?? llmModel;
 const criticKey = process.env.CIRCE_CRITIC_KEY ?? llmKey;
+const speechCriticModel = process.env.CIRCE_SPEECH_CRITIC_MODEL;
+const speechCriticUrl = process.env.CIRCE_SPEECH_CRITIC_URL ?? llmUrl;
 const visionInput = process.env.CIRCE_VISION_INPUT;
 const voiceInput = process.env.CIRCE_VOICE_INPUT;
 const sttUrl = process.env.CIRCE_STT_URL;
 const voiceChatMinGapMs = Math.max(0, Number(process.env.CIRCE_VOICECHAT_MIN_GAP_MS) || 12_000);
 const personaId = process.env.CIRCE_PERSONA;
+// Versioned persona components (config/); null keeps the current default prompt.
+const personaConfigDir = process.env.CIRCE_CONFIG_DIR ?? "config";
+const configPrompt = configSystemPrompt(personaConfigDir);
 
 const runtime = new CirceRuntime({
   port: Number(process.env.CIRCE_PORT) || 8788,
@@ -40,7 +49,12 @@ const runtime = new CirceRuntime({
       }
     : {}),
   persona: personaId ?? undefined,
-  vtube: vtubeToken ? { authToken: vtubeToken } : undefined,
+  vtube: vtubeToken
+    ? {
+        authToken: vtubeToken,
+        ...(process.env.CIRCE_VTS_IDLE_HOTKEY ? { idle: { kind: "hotkey" as const, name: process.env.CIRCE_VTS_IDLE_HOTKEY } } : {}),
+      }
+    : undefined,
   twitch: twitchChannels.length > 0 ? { channels: twitchChannels } : undefined,
   youtube:
     youtubeKey && youtubeLiveChatId
@@ -54,6 +68,7 @@ const runtime = new CirceRuntime({
           model: llmModel,
           apiKey: llmKey,
           historyFile: "logs/brain-history.jsonl",
+          ...(configPrompt ? { systemPrompt: configPrompt } : {}),
           ...(process.env.CIRCE_REFLECT === "1" ? { reflect: true } : {}),
         }
       : undefined,
@@ -61,8 +76,92 @@ const runtime = new CirceRuntime({
     criticUrl && criticModel
       ? { baseUrl: criticUrl, model: criticModel, apiKey: criticKey }
       : undefined,
+  speechCritic:
+    speechCriticModel && speechCriticUrl
+      ? {
+          baseUrl: speechCriticUrl,
+          model: speechCriticModel,
+          apiKey: process.env.CIRCE_SPEECH_CRITIC_KEY ?? llmKey,
+          ...(process.env.CIRCE_SPEECH_CRITIC_TIMEOUT_MS
+            ? { timeoutMs: Number(process.env.CIRCE_SPEECH_CRITIC_TIMEOUT_MS) || 1500 }
+            : {}),
+        }
+      : undefined,
+  shield:
+    process.env.CIRCE_SHIELD === "1"
+      ? {
+          blockInjection: process.env.CIRCE_SHIELD_BLOCK_INJECTION === "1",
+          ...(process.env.CIRCE_SHIELD_SLURS_FILE ? { slursFile: process.env.CIRCE_SHIELD_SLURS_FILE } : {}),
+        }
+      : undefined,
+  latency: {
+    autoShrink: process.env.CIRCE_LATENCY_AUTOSHRINK === "1",
+    ...(process.env.CIRCE_LATENCY_BUDGET_MS
+      ? { budgetMs: Math.max(250, Number(process.env.CIRCE_LATENCY_BUDGET_MS) || 4000) }
+      : {}),
+  },
+  fallback:
+    process.env.CIRCE_FALLBACK === "1"
+      ? {
+          ...(process.env.CIRCE_FALLBACK_STALL_MS ? { stallMs: Number(process.env.CIRCE_FALLBACK_STALL_MS) || 0 } : {}),
+          ...(process.env.CIRCE_TTS_BACKUP
+            ? {
+                ttsBackups: process.env.CIRCE_TTS_BACKUP.split(",")
+                  .map((b) => b.trim())
+                  .filter(Boolean)
+                  .map((backend) => ({
+                    backend: backend as "none" | "espeak" | "edge-tts" | "piper" | "http",
+                    play: process.env.CIRCE_TTS_PLAY !== "0",
+                  })),
+              }
+            : {}),
+        }
+      : undefined,
+  chatRate:
+    process.env.CIRCE_CHAT_RATE
+      ? { perSecond: Math.max(0.1, Number(process.env.CIRCE_CHAT_RATE) || 2) }
+      : undefined,
+  napkin:
+    process.env.CIRCE_NAPKIN === "1"
+      ? {
+          file: process.env.CIRCE_NAPKIN_FILE ?? "data/napkin.md",
+          ...(process.env.CIRCE_NAPKIN_MAX_CHARS ? { maxChars: Number(process.env.CIRCE_NAPKIN_MAX_CHARS) || 1200 } : {}),
+        }
+      : undefined,
+  humanizer:
+    process.env.CIRCE_HUMANIZER === "1"
+      ? {
+          ...(process.env.CIRCE_HUMANIZER_RULES ? { rulesFile: process.env.CIRCE_HUMANIZER_RULES } : {}),
+          ...(process.env.CIRCE_HUMANIZER_TICS
+            ? { tics: process.env.CIRCE_HUMANIZER_TICS.split(",").map((t) => t.trim()).filter(Boolean) }
+            : {}),
+        }
+      : undefined,
+  obs:
+    process.env.CIRCE_OBS === "1"
+      ? {
+          ...(process.env.CIRCE_OBS_HOST ? { host: process.env.CIRCE_OBS_HOST } : {}),
+          ...(process.env.CIRCE_OBS_PORT ? { port: Number(process.env.CIRCE_OBS_PORT) || 4455 } : {}),
+          ...(process.env.CIRCE_OBS_PASSWORD ? { password: process.env.CIRCE_OBS_PASSWORD } : {}),
+          ...(process.env.CIRCE_OBS_BRB_SCENE ? { brbScene: process.env.CIRCE_OBS_BRB_SCENE } : {}),
+          ...(process.env.CIRCE_OBS_EMERGENCY_SCENE ? { emergencyScene: process.env.CIRCE_OBS_EMERGENCY_SCENE } : {}),
+          ...(process.env.CIRCE_OBS_DEFAULT_SCENE ? { defaultScene: process.env.CIRCE_OBS_DEFAULT_SCENE } : {}),
+          cueScenes: Object.fromEntries(
+            (process.env.CIRCE_OBS_CUE_SCENES ?? "")
+              .split(",")
+              .map((pair) => pair.split("=").map((part) => part.trim()))
+              .filter((pair): pair is [string, string] => pair.length === 2 && Boolean(pair[0]) && Boolean(pair[1])),
+          ),
+        }
+      : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
-  recap: process.env.CIRCE_RECAP === "1" ? { onStop: true } : undefined,
+  recap:
+    process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
+      ? {
+          onStop: process.env.CIRCE_RECAP === "1",
+          evidenceOnly: process.env.CIRCE_RECAP_EVIDENCE === "1",
+        }
+      : undefined,
   memory: { file: "logs/memory.jsonl" },
   tools: process.env.CIRCE_TOOLS === "1",
   stream: process.env.CIRCE_STREAM === "1" && process.env.CIRCE_REFLECT !== "1",
@@ -148,6 +247,15 @@ if (runtime.critic) {
   console.log(
     `Critic agent: enabled (${criticModel} critiques her drafts; set CIRCE_CRITIC_MODEL to change)`,
   );
+}
+if (runtime.speechCritic) {
+  console.log(`Speech critic: enabled (${speechCriticModel} checks replies before TTS)`);
+}
+if (runtime.obs) {
+  console.log("OBS bridge: enabled (obs-websocket v5; never switches scenes mid-sentence)");
+}
+if (runtime.shield) {
+  console.log("Shield: enabled (inbound injection/doxxing filter, outbound PII redaction, tool-call guard)");
 }
 if (runtime.tools) {
   console.log("Tools: enabled (brain may query context/mana/memory; set CIRCE_TOOLS=1 to toggle)");

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface CirceEvent {
@@ -70,4 +70,24 @@ export class EventBus {
   snapshot(): CirceEvent[] {
     return [...this.history];
   }
+}
+
+/** Read a JSONL event log written by the bus (tail only; corrupt lines skipped). */
+export function readEventLog(file: string, maxLines = 20_000): CirceEvent[] {
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const events: CirceEvent[] = [];
+  for (const line of raw.split("\n").filter(Boolean).slice(-maxLines)) {
+    try {
+      const parsed = JSON.parse(line) as CirceEvent;
+      if (parsed && typeof parsed.type === "string") events.push(parsed);
+    } catch {
+      // skip corrupt lines
+    }
+  }
+  return events;
 }

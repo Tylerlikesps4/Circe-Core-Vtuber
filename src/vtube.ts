@@ -34,6 +34,12 @@ export interface VtubeStudioOptions {
   pollFace?: boolean;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /**
+   * Fallback idle pose: after VTS drops and comes back, stale queued cues are
+   * discarded and this target fires first so the model settles instead of
+   * replaying a burst of old expressions.
+   */
+  idle?: VtubeTarget;
   /** Test hook: supply your own socket factory (defaults to the global WebSocket). */
   wsFactory?: (url: string) => VtubeSocket;
 }
@@ -105,6 +111,8 @@ export class VtubeStudioDriver {
   private latestFace: Record<string, unknown> | null = null;
   private requestSeq = 0;
   private reconnects = 0;
+  private wasReady = false;
+  private idlePending = false;
   private closed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly options: Required<
@@ -124,7 +132,7 @@ export class VtubeStudioDriver {
       | "pollFace"
     >
   > &
-    Pick<VtubeStudioOptions, "authToken" | "map" | "reset"> & {
+    Pick<VtubeStudioOptions, "authToken" | "map" | "reset" | "idle"> & {
       wsFactory: (url: string) => VtubeSocket;
     };
 
@@ -143,6 +151,7 @@ export class VtubeStudioDriver {
       prefix: options.prefix ?? "circe_",
       holdMs: options.holdMs ?? 2500,
       reset: options.reset,
+      idle: options.idle,
       pollParams: options.pollParams ?? [],
       pollIntervalMs: options.pollIntervalMs ?? 500,
       pollFace: options.pollFace ?? false,
@@ -297,6 +306,12 @@ export class VtubeStudioDriver {
   }
 
   private onClose(): void {
+    if (this.wasReady && this.options.idle && !this.closed) {
+      // Fallback ladder: drop stale cues; settle into the idle pose on reconnect.
+      this.queue.length = 0;
+      this.idlePending = true;
+      this.bus.emit("vtube-fallback", { action: "idle-on-reconnect", idle: this.options.idle.name });
+    }
     this.ws = null;
     this.hotkeyIds.clear();
     this.hotkeysLoaded = false;
@@ -362,6 +377,10 @@ export class VtubeStudioDriver {
   }
 
   private flushQueue(): void {
+    if (this.idlePending && this.options.idle && this.isReady) {
+      this.idlePending = false;
+      this.trigger(this.options.idle);
+    }
     if (this.queue.length === 0) return;
     const queued = this.queue.splice(0);
     for (const cue of queued) this.handleCue(cue);
@@ -467,6 +486,7 @@ export class VtubeStudioDriver {
     this.state = state;
     this.bus.emit("vtube", { state });
     if (state === "ready") {
+      this.wasReady = true;
       this.reconnects = 0;
       this.startPolling();
     }

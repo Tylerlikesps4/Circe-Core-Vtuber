@@ -140,3 +140,42 @@ export type { ViewerProfile, ViewerRegistryOptions, ViewerTier } from "./viewers
 export { CirceRuntime } from "./runtime.js";
 export type { ChatReply, CirceRuntimeOptions, ProcessedReply } from "./runtime.js";
 
+
+// Harness & Aether upgrades (see docs/CREDITS.md)
+export {
+  composeSystemPrompt,
+  configSystemPrompt,
+  initPersonaConfig,
+  loadPersonaConfig,
+  PERSONA_COMPONENTS,
+  readComponent,
+  rollbackComponent,
+  writeComponentVersion,
+} from "./persona.js";
+export type { ComponentManifest, PersonaComponent } from "./persona.js";
+export { applySettingsEnv } from "./settings.js";
+export { extractMoments, parseCandidates, parseVerdict, runTune } from "./tune.js";
+export type { ChatMoment, JudgeVerdict, TuneAdoption, TuneLlm, TuneOptions, TuneReport } from "./tune.js";
+export { appendLesson, lessonPromptLines, readLessons } from "./lessons.js";
+export type { Lesson } from "./lessons.js";
+export { ruleCheck, SpeechCritic } from "./critic.js";
+export type { CriticReview, CriticVerdict, SpeechCriticOptions } from "./critic.js";
+export { checkAll, explore, InvariantMonitor, markStale, readLedger, refreshLedger } from "./invariants.js";
+export type { LedgerEntry, Model, Violation } from "./invariants.js";
+export { evidenceFacts, evidenceRecap } from "./recap.js";
+export type { EvidenceFact, EvidenceRecapResult } from "./recap.js";
+export { DecisionLog, decisionFor } from "./decisions.js";
+export type { Decision } from "./decisions.js";
+export { Shield } from "./shield.js";
+export type { ShieldOptions, ShieldResult } from "./shield.js";
+export { LatencyTracker, percentile } from "./latency.js";
+export type { LatencyOptions, LatencySample, LatencySnapshot } from "./latency.js";
+export { RateBuffer, speakWithFallback, withStall } from "./fallback.js";
+export type { FallbackOptions, RateBufferOptions } from "./fallback.js";
+export { addCorrection, napkinPrompt, readNapkinEntries } from "./napkin.js";
+export { Humanizer, DEFAULT_RULES as HUMANIZER_RULES } from "./humanizer.js";
+export type { HumanizerOptions, HumanizerRule } from "./humanizer.js";
+export { ObsBridge, obsAuth } from "./obs.js";
+export type { ObsOptions, ObsSocket, ObsState } from "./obs.js";
+export { parseChatLog, runDryRun } from "./dryrun.js";
+export type { DryRunLine, DryRunReport } from "./dryrun.js";

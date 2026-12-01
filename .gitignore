@@ -4,3 +4,4 @@ logs/
 media/
 *.mp3
 *.wav
+circe.settings.json

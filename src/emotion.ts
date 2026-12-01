@@ -22,6 +22,12 @@ export interface EmotionOptions {
 
 const DEFAULT_CUE_WEIGHT = 0.8;
 
+/** Clamp to 0..1; non-finite input (NaN) collapses to 0 instead of leaking through. */
+function clamp01(value: number): number {
+  if (Number.isNaN(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
 /**
  * Tracks Circe's current emotional state from her own expression cues and
  * replies, and renders it as a prompt block for the brain.
@@ -33,13 +39,13 @@ export class EmotionTracker {
   private readonly cueWeight: number;
 
   constructor(options: EmotionOptions = {}) {
-    this.cueWeight = options.cueWeight ?? DEFAULT_CUE_WEIGHT;
+    this.cueWeight = clamp01(options.cueWeight ?? DEFAULT_CUE_WEIGHT);
   }
 
   /** Fold one animation cue (vocal or gesture) into the emotion state. */
   observe(cue: AnimationCue): EmotionState {
     this.mood = cue.mood;
-    this.intensity = Math.min(1, Math.max(0, cue.intensity * this.cueWeight));
+    this.intensity = clamp01(cue.intensity * this.cueWeight);
     this.since = Date.now();
     return this.get();
   }
@@ -53,7 +59,7 @@ export class EmotionTracker {
       return this.get();
     }
     this.mood = last.mood;
-    this.intensity = Math.min(1, Math.max(0, last.intensity * this.cueWeight));
+    this.intensity = clamp01(last.intensity * this.cueWeight);
     this.since = Date.now();
     return this.get();
   }
@@ -61,7 +67,7 @@ export class EmotionTracker {
   /** Set the emotion state directly (used by overlays, tests, and future planners). */
   set(mood: string, intensity = 1): EmotionState {
     this.mood = mood;
-    this.intensity = Math.min(1, Math.max(0, intensity));
+    this.intensity = clamp01(intensity);
     this.since = Date.now();
     return this.get();
   }
