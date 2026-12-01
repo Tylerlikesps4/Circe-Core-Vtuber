@@ -160,6 +160,30 @@ export class CirceBrain {
     return (prompt ?? DEFAULT_PERSONA.systemPrompt).trim();
   }
 
+  /** The system prompt the next turn would use (persona, then option, then default). */
+  effectiveSystemPrompt(persona?: Persona): string {
+    return this.systemPrompt(persona);
+  }
+
+  /**
+   * Regenerate the most recent reply with corrective feedback (used by the
+   * speech critic). The last user/assistant pair is excluded from the history
+   * sent to the model, and the new answer replaces the last assistant turn in
+   * memory (the persisted JSONL keeps the original line).
+   */
+  async redraft(userMessage: string, extraContext: string, feedback: string, persona?: Persona): Promise<string> {
+    const system = this.systemPrompt(persona);
+    const context = [extraContext.trim(), feedback.trim()].filter(Boolean).join("\n\n");
+    const last = this.history[this.history.length - 1];
+    const prior = last?.role === "assistant" ? this.history.slice(0, -2) : this.history;
+    const messages: LlmMessage[] = [{ role: "system", content: context ? `${system}\n\n${context}` : system }];
+    for (const turn of prior.slice(-(this.options.maxHistory ?? 24))) messages.push(turn);
+    messages.push({ role: "user", content: this.userContent(userMessage) });
+    const answer = await this.complete(messages, persona);
+    if (last?.role === "assistant") this.history[this.history.length - 1] = { role: "assistant", content: answer };
+    return answer;
+  }
+
   /** Effective LLM config: persona-scoped overrides layered over the base options. */
   private llm(persona?: Persona): BrainOptions {
     const personaLlm = persona?.llm ?? this.activePersona?.llm;

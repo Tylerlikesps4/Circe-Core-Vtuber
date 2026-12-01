@@ -547,6 +547,23 @@ Needs `CIRCE_LLM_URL` + `CIRCE_LLM_MODEL`; the judge defaults to the same model
 different one). "Nightly" is a schedule you own: e.g. cron
 `0 4 * * * cd /path/to/Circe-Core && npm run tune` or a Windows Task Scheduler job.
 
+### Speech critic (`src/critic.ts`)
+
+A cheap, *different* model gets one look at every brain reply before TTS and
+fails it for breaking character, repeating a tic, or leaking the prompt.
+Deterministic rules (bracketed context blocks, verbatim prompt quotes, "as an AI
+language model", 4-word phrases shared with ≥2 of her last 5 lines) run first
+with no network. The model check has a hard timeout (default 1500 ms) and
+**fails open**, so it can never hold speech longer than that. On a fail the
+reply is regenerated once (re-checked by the rules) or replaced with a safe
+in-character line; a `speech-critic` event records the outcome. Streaming
+replies get the rules only, per sentence (offending sentences are skipped).
+This is separate from the reflection critic (`CIRCE_CRITIC_*`).
+
+Enable: `CIRCE_SPEECH_CRITIC_MODEL` (+ optional `CIRCE_SPEECH_CRITIC_URL`,
+defaulting to `CIRCE_LLM_URL`, `CIRCE_SPEECH_CRITIC_KEY`,
+`CIRCE_SPEECH_CRITIC_TIMEOUT_MS`). Unset = disabled.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

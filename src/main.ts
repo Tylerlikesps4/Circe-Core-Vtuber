@@ -23,6 +23,8 @@ const llmKey = process.env.CIRCE_LLM_KEY;
 const criticUrl = process.env.CIRCE_CRITIC_URL ?? llmUrl;
 const criticModel = process.env.CIRCE_CRITIC_MODEL ?? llmModel;
 const criticKey = process.env.CIRCE_CRITIC_KEY ?? llmKey;
+const speechCriticModel = process.env.CIRCE_SPEECH_CRITIC_MODEL;
+const speechCriticUrl = process.env.CIRCE_SPEECH_CRITIC_URL ?? llmUrl;
 const visionInput = process.env.CIRCE_VISION_INPUT;
 const voiceInput = process.env.CIRCE_VOICE_INPUT;
 const sttUrl = process.env.CIRCE_STT_URL;
@@ -68,6 +70,17 @@ const runtime = new CirceRuntime({
   critic:
     criticUrl && criticModel
       ? { baseUrl: criticUrl, model: criticModel, apiKey: criticKey }
+      : undefined,
+  speechCritic:
+    speechCriticModel && speechCriticUrl
+      ? {
+          baseUrl: speechCriticUrl,
+          model: speechCriticModel,
+          apiKey: process.env.CIRCE_SPEECH_CRITIC_KEY ?? llmKey,
+          ...(process.env.CIRCE_SPEECH_CRITIC_TIMEOUT_MS
+            ? { timeoutMs: Number(process.env.CIRCE_SPEECH_CRITIC_TIMEOUT_MS) || 1500 }
+            : {}),
+        }
       : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
   recap: process.env.CIRCE_RECAP === "1" ? { onStop: true } : undefined,
@@ -156,6 +169,9 @@ if (runtime.critic) {
   console.log(
     `Critic agent: enabled (${criticModel} critiques her drafts; set CIRCE_CRITIC_MODEL to change)`,
   );
+}
+if (runtime.speechCritic) {
+  console.log(`Speech critic: enabled (${speechCriticModel} checks replies before TTS)`);
 }
 if (runtime.tools) {
   console.log("Tools: enabled (brain may query context/mana/memory; set CIRCE_TOOLS=1 to toggle)");

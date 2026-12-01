@@ -25,6 +25,7 @@ import { ViewerRegistry, ViewerRegistryOptions } from "./viewers.js";
 import { EmotionTracker, EmotionOptions } from "./emotion.js";
 import { sessionRecap, SessionDigest, RecapResult, RECAP_TAG } from "./recap.js";
 import { estimateSpeechMs, wavDurationMs } from "./lipsync.js";
+import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
 
 export interface CirceRuntimeOptions {
   tts?: TtsOptions;
@@ -121,6 +122,12 @@ export interface CirceRuntimeOptions {
   recap?: { onStop?: boolean; maxFacts?: number };
   /** Speaking rate used to estimate cue positions on the speech timeline. */
   wpm?: number;
+  /**
+   * Speech critic: a cheap second model checks every brain reply before TTS
+   * (character breaks, repeated tics, prompt leaks) under a hard timeout;
+   * failed replies are regenerated once or swapped for a safe line.
+   */
+  speechCritic?: SpeechCriticOptions;
 }
 
 export interface ProcessedReply {
@@ -177,6 +184,7 @@ export class CirceRuntime {
   private readonly sessionStartedAt: number = Date.now();
   private readonly sessionReplies: string[] = [];
   readonly emotion: EmotionTracker;
+  readonly speechCritic: SpeechCritic | null;
   private activePersona?: Persona;
 
   constructor(options: CirceRuntimeOptions = {}) {
@@ -219,6 +227,7 @@ export class CirceRuntime {
         })
       : null;
     this.critic = options.critic ? new CirceBrain(options.critic) : null;
+    this.speechCritic = options.speechCritic && this.brain ? new SpeechCritic(options.speechCritic) : null;
     this.autopilot =
       options.autopilot && this.brain
         ? new Autopilot(this.bus, (prompt) => this.chat(prompt).then(() => undefined), options.autopilot)
@@ -496,6 +505,7 @@ export class CirceRuntime {
         ...(this.critic ? { critic: (messages) => this.critic!.execute(messages) } : {}),
       });
     }
+    if (this.speechCritic) answer = await this.gateReply(answer, userMessage, context, persona);
     const processed = await this.processReply(answer);
     const turnResult = this.goals.recordTurn();
     if (turnResult.autoAdvanced) {
@@ -508,6 +518,26 @@ export class CirceRuntime {
       });
     }
     return { answer, processed };
+  }
+
+  /** Run a finished brain reply past the speech critic (regenerate once, or a safe line). */
+  private async gateReply(answer: string, userMessage: string, context: string, persona?: Persona): Promise<string> {
+    if (!this.speechCritic || !this.brain) return answer;
+    const brain = this.brain;
+    const review = await this.speechCritic.review(
+      answer,
+      { systemPrompt: brain.effectiveSystemPrompt(persona), recent: this.sessionReplies.slice(-5) },
+      (feedback) => brain.redraft(userMessage, context, feedback, persona),
+    );
+    this.bus.emit("speech-critic", {
+      action: review.action,
+      pass: review.verdict.pass,
+      reasons: review.verdict.reasons,
+      source: review.verdict.source,
+      ms: review.ms,
+      ...(review.retry ? { retryPass: review.retry.pass } : {}),
+    });
+    return review.text;
   }
 
   /**
@@ -532,6 +562,17 @@ export class CirceRuntime {
     this.bus.emit("stream-start", {});
     const speaker = new StreamingSpeech({
       speak: async (sentence) => {
+        if (this.speechCritic && this.brain) {
+          // Streaming cannot wait for a model round-trip per sentence: rules only.
+          const verdict = ruleCheck(sentence, {
+            systemPrompt: this.brain.effectiveSystemPrompt(persona),
+            recent: this.sessionReplies.slice(-5),
+          });
+          if (!verdict.pass) {
+            this.bus.emit("speech-critic", { action: "skipped", pass: false, reasons: verdict.reasons, source: "rules", streaming: true });
+            return { ok: true, backend: this.ttsOptions.backend ?? "none", text: "", detail: "skipped by speech critic" };
+          }
+        }
         const estimated = estimateSpeechMs(sentence, this.wpm);
         this.bus.emit("speech", { text: sentence, estimatedMs: estimated, streaming: true });
         this.bus.emit("lip-start", { text: sentence, estimatedMs: estimated, streaming: true });

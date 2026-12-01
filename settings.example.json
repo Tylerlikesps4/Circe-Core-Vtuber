@@ -9,6 +9,8 @@
   },
   "circeEnv": {
     "CIRCE_CONFIG_DIR": "config",
-    "CIRCE_TUNE_JUDGE_MODEL": ""
+    "CIRCE_TUNE_JUDGE_MODEL": "",
+    "CIRCE_SPEECH_CRITIC_MODEL": "",
+    "CIRCE_SPEECH_CRITIC_TIMEOUT_MS": "1500"
   }
 }
