@@ -601,6 +601,18 @@ of the adopted text. The next `npm run tune` feeds the most recent lessons
 (same component first, bounded to ~1.5k chars) to the proposer. Path override:
 `CIRCE_LESSONS_FILE`.
 
+### Evidence-only recaps (`src/recap.ts`)
+
+With `CIRCE_RECAP_EVIDENCE=1` (runtime option `recap.evidenceOnly`), "last
+stream" memories are built **only** from this session's logged bus events
+(`logs/circe-events.jsonl`, falling back to the in-memory history). Without a
+brain the facts are deterministic (chat volume, top chatters, completed goals,
+viewer notes, games, her last line). With a brain, the archivist sees numbered
+events and must cite them; any fact that cites nothing, or cites an event it
+was not shown, is dropped. Stored memories look like
+`Bob asked about Malenia [src: #7]` and carry the `recap` + `evidence` tags.
+`CIRCE_RECAP=1` still controls whether a recap is written on shutdown.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

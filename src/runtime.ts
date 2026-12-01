@@ -1,4 +1,4 @@
-import { EventBus } from "./bus.js";
+import { EventBus, readEventLog } from "./bus.js";
 import { parseReply, ParsedReply, AnimationCue } from "./expression.js";
 import { speak, audioContentType, TtsOptions, TtsResult } from "./tts.js";
 import { readFileSync } from "node:fs";
@@ -23,7 +23,7 @@ import { GoalTracker, Goal, GoalStep } from "./goals.js";
 import { DEFAULT_PERSONA, EvilNeuro, resolvePersona, type Persona } from "./persona.js";
 import { ViewerRegistry, ViewerRegistryOptions } from "./viewers.js";
 import { EmotionTracker, EmotionOptions } from "./emotion.js";
-import { sessionRecap, SessionDigest, RecapResult, RECAP_TAG } from "./recap.js";
+import { sessionRecap, SessionDigest, RecapResult, RECAP_TAG, evidenceRecap, EVIDENCE_TAG } from "./recap.js";
 import { estimateSpeechMs, wavDurationMs } from "./lipsync.js";
 import { SpeechCritic, SpeechCriticOptions, ruleCheck } from "./critic.js";
 import { InvariantMonitor } from "./invariants.js";
@@ -120,7 +120,15 @@ export interface CirceRuntimeOptions {
    * episodic memory. `onStop: true` writes a recap automatically on shutdown,
    * so the next stream starts with her remembering the last one.
    */
-  recap?: { onStop?: boolean; maxFacts?: number };
+  recap?: {
+    onStop?: boolean;
+    maxFacts?: number;
+    /**
+     * Evidence-only recaps: build "last stream" memories only from logged bus
+     * events, each fact tagged with the event seqs that prove it.
+     */
+    evidenceOnly?: boolean;
+  };
   /** Speaking rate used to estimate cue positions on the speech timeline. */
   wpm?: number;
   /**
@@ -188,6 +196,8 @@ export class CirceRuntime {
   private readonly streamDefault: boolean;
   readonly recapOnStop: boolean;
   private readonly recapMaxFacts: number;
+  private readonly recapEvidenceOnly: boolean;
+  private readonly logFile: string;
   private readonly sessionStartedAt: number = Date.now();
   private readonly sessionReplies: string[] = [];
   readonly emotion: EmotionTracker;
@@ -198,12 +208,14 @@ export class CirceRuntime {
   private activePersona?: Persona;
 
   constructor(options: CirceRuntimeOptions = {}) {
-    this.bus = new EventBus({ logFile: options.logFile ?? "logs/circe-events.jsonl" });
+    this.logFile = options.logFile ?? "logs/circe-events.jsonl";
+    this.bus = new EventBus({ logFile: this.logFile });
     this.mana = new ManaPool(options.mana ?? {});
     this.memory = new EpisodicMemory(options.memory ?? {});
     this.streamDefault = options.stream ?? false;
     this.recapOnStop = options.recap?.onStop ?? false;
     this.recapMaxFacts = Math.max(1, options.recap?.maxFacts ?? 5);
+    this.recapEvidenceOnly = options.recap?.evidenceOnly ?? false;
     this.goals = new GoalTracker(options.goals ?? []);
     this.viewers = new ViewerRegistry(options.viewers);
     this.emotion = new EmotionTracker(options.emotion ?? {});
@@ -771,6 +783,7 @@ export class CirceRuntime {
    * them. Also exposed over `POST /recap`.
    */
   async recap(opts: { store?: boolean } = {}): Promise<RecapResult> {
+    if (this.recapEvidenceOnly) return this.evidenceRecap(opts);
     const digest: SessionDigest = {
       chat: this.stream.context().chat,
       replies: [...this.sessionReplies],
@@ -785,6 +798,25 @@ export class CirceRuntime {
         facts: result.facts,
         summary: result.summary,
         source: result.source,
+      });
+    }
+    return result;
+  }
+
+  /** Evidence-only recap over this session's logged bus events. */
+  private async evidenceRecap(opts: { store?: boolean }): Promise<RecapResult> {
+    // The JSONL log holds the whole session; the in-memory history is capped.
+    const logged = readEventLog(this.logFile).filter((e) => e.ts >= this.sessionStartedAt);
+    const memory = this.bus.snapshot().filter((e) => e.ts >= this.sessionStartedAt);
+    const events = logged.length >= memory.length ? logged : memory;
+    const result = await evidenceRecap(this.brain, events, this.recapMaxFacts);
+    if (opts.store !== false) {
+      for (const fact of result.facts) this.memory.remember(fact, [RECAP_TAG, EVIDENCE_TAG]);
+      this.bus.emit("recap", {
+        facts: result.facts,
+        summary: result.summary,
+        source: result.source,
+        evidence: result.evidence,
       });
     }
     return result;

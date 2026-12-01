@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readEventLog } from "./bus.js";
 import type { CirceEvent } from "./bus.js";
 import type { LlmMessage } from "./brain.js";
 import {
@@ -125,25 +126,7 @@ export interface TuneReport {
 const STATE_FILE = ".tune-state.json";
 
 /** Read the JSONL bus log (tail only; corrupt lines skipped). */
-export function readBusLog(file: string, maxLines = 20_000): CirceEvent[] {
-  let raw: string;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch {
-    return [];
-  }
-  const lines = raw.split("\n").filter(Boolean).slice(-maxLines);
-  const events: CirceEvent[] = [];
-  for (const line of lines) {
-    try {
-      const parsed = JSON.parse(line) as CirceEvent;
-      if (parsed && typeof parsed.type === "string") events.push(parsed);
-    } catch {
-      // skip corrupt lines
-    }
-  }
-  return events;
-}
+export const readBusLog = readEventLog;
 
 /**
  * Pair each logged chat line with the next thing she said (`speech` or

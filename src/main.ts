@@ -83,7 +83,13 @@ const runtime = new CirceRuntime({
         }
       : undefined,
   autopilot: process.env.CIRCE_AUTOPILOT === "1" ? {} : undefined,
-  recap: process.env.CIRCE_RECAP === "1" ? { onStop: true } : undefined,
+  recap:
+    process.env.CIRCE_RECAP === "1" || process.env.CIRCE_RECAP_EVIDENCE === "1"
+      ? {
+          onStop: process.env.CIRCE_RECAP === "1",
+          evidenceOnly: process.env.CIRCE_RECAP_EVIDENCE === "1",
+        }
+      : undefined,
   memory: { file: "logs/memory.jsonl" },
   tools: process.env.CIRCE_TOOLS === "1",
   stream: process.env.CIRCE_STREAM === "1" && process.env.CIRCE_REFLECT !== "1",
