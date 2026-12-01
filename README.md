@@ -524,6 +524,29 @@ the other components as headed sections); when it is absent nothing changes.
 Scaffold it from `SYSTEM_PROMPT.md` with `npm run tune -- --init`.
 `CIRCE_CONFIG_DIR` points at another directory.
 
+### Nightly self-tune (`src/tune.ts`, `npm run tune`)
+
+One component per run (rotating, or `--component <name>`): the brain's LLM
+**proposes** 2–3 rewrites seeded by the latest recap, the last 10–20 real chat
+moments from `logs/circe-events.jsonl` are **probed** through every variant
+(current included), and a judge model scores them blind and may **compose** a
+merged variant (probed and judged again). A variant is adopted only when it
+beats the current component's judge score by the margin (0.5); it is written as
+a new `config/<component>/vN.md` and made active. `SYSTEM_PROMPT.md` and
+`CIRCE.md` are never edited. Fewer than 10 logged moments → no adoption.
+
+```bash
+npm run tune -- --dry                       # report only, writes nothing
+npm run tune -- --component guardrails      # tune one component
+npm run tune -- --rollback guardrails       # previous version (or --to v1)
+npm run tune -- --init                      # scaffold config/ from SYSTEM_PROMPT.md
+```
+
+Needs `CIRCE_LLM_URL` + `CIRCE_LLM_MODEL`; the judge defaults to the same model
+(set `CIRCE_TUNE_JUDGE_MODEL`, optional `CIRCE_TUNE_JUDGE_URL` / `_KEY`, to use a
+different one). "Nightly" is a schedule you own: e.g. cron
+`0 4 * * * cd /path/to/Circe-Core && npm run tune` or a Windows Task Scheduler job.
+
 ## Environment variables (demo)
 
 | Variable | Effect |

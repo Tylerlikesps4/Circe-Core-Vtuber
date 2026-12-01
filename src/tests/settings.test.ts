@@ -11,7 +11,7 @@ test("applySettingsEnv fills unset CIRCE_* vars and never overrides env", () => 
     const file = join(dir, "s.json");
     writeFileSync(
       file,
-      JSON.stringify({ circeEnv: { CIRCE_SHIELD: true, CIRCE_PORT: 9000, CIRCE_TTS: "piper", PATH: "/evil", CIRCE_OBJ: {} } }),
+      JSON.stringify({ circeEnv: { CIRCE_SHIELD: true, CIRCE_PORT: 9000, CIRCE_TTS: "piper", PATH: "/evil", CIRCE_OBJ: {}, CIRCE_EMPTY: "" } }),
     );
     const env: NodeJS.ProcessEnv = { CIRCE_TTS: "espeak" };
     const applied = applySettingsEnv(file, env);
@@ -20,6 +20,7 @@ test("applySettingsEnv fills unset CIRCE_* vars and never overrides env", () => 
     assert.equal(env.CIRCE_PORT, "9000");
     assert.equal(env.CIRCE_TTS, "espeak");
     assert.equal(env.PATH, undefined);
+    assert.equal(env.CIRCE_EMPTY, undefined);
     assert.deepEqual(applySettingsEnv(join(dir, "missing.json"), env), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });

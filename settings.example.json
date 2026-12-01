@@ -8,6 +8,7 @@
     "circe": "circe-model"
   },
   "circeEnv": {
-    "CIRCE_CONFIG_DIR": "config"
+    "CIRCE_CONFIG_DIR": "config",
+    "CIRCE_TUNE_JUDGE_MODEL": ""
   }
 }

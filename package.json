@@ -10,7 +10,8 @@
     "dev": "tsx src/main.ts",
     "pretest": "tsc",
     "test": "node --test dist/tests/*.test.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "tune": "tsc && node dist/tune.js"
   },
   "keywords": ["vtuber", "tts", "ai", "circe", "opencode"],
   "author": "",
