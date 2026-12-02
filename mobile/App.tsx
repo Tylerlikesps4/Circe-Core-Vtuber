@@ -19,7 +19,8 @@ import { C } from "./src/theme";
 import { RuntimeScreen } from "./src/RuntimeScreen";
 import { parseReply, stripThink, Cue } from "./src/expression";
 import { SYSTEM_PROMPT } from "./src/persona";
-import { chatStream, postJson, sseRequest, StreamHandle } from "./src/net";
+import { chatAttempt, postJson, sseRequest, StreamHandle } from "./src/net";
+import { friendlyError, runChain, shortModel, switchNote, familyName, kindWord, parseModelList } from "./src/fallback";
 import {
   DEFAULT_SETTINGS,
   MODEL_CHIPS,
@@ -34,9 +35,19 @@ import {
   saveHistory,
   saveNotes,
   saveSettings,
+  getFreeModels,
+  isOpenRouter,
+  resolveFallbackList,
 } from "./src/storage";
 
 type Tab = "circe" | "runtime" | "settings";
+
+/** Session-only model switch made by auto-fallback (never written over the saved default). */
+interface SessionSwitch {
+  model: string; // model currently answering
+  from: string; // the user's default it replaced
+  note: string; // e.g. "switched to gemma-4-31b-it (Nemotron overloaded)"
+}
 
 const voiceOf = (s: Settings) => ({ voiceId: s.voiceId, pitch: s.pitch, rate: s.rate, pcVoice: s.pcVoice, pcVoiceName: s.pcVoiceName });
 
@@ -45,6 +56,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("circe");
   const speaker = useRef<Speaker | null>(null);
   const [voiceNote, setVoiceNote] = useState("");
+  const [session, setSession] = useState<SessionSwitch | null>(null);
   useEffect(() => {
     loadSettings().then(async (loaded) => {
       if (loaded.voiceAuto) {
@@ -65,6 +77,8 @@ export default function App() {
     setSettings((s) => {
       const next = { ...(s ?? DEFAULT_SETTINGS), ...patch };
       saveSettings(next);
+      // An explicit model/endpoint choice ends any session fallback.
+      if ("model" in patch || "preset" in patch || "baseUrl" in patch) setSession(null);
       return next;
     });
   }, []);
@@ -84,7 +98,7 @@ export default function App() {
         </View>
       </View>
       {tab === "settings" ? (
-        <SettingsScreen s={settings} update={update} speaker={speaker.current!} />
+        <SettingsScreen s={settings} update={update} speaker={speaker.current!} session={session} setSession={setSession} />
       ) : settings.mode === "remote" ? (
         // Keep RemoteScreen mounted (live SSE feed) while the Runtime tab is open;
         // RuntimeScreen only exists while visible, so its polling stops when hidden.
@@ -95,7 +109,7 @@ export default function App() {
           {tab === "runtime" && <RuntimeScreen base={remoteBase(settings.remoteHost)} />}
         </>
       ) : (
-        <StandaloneScreen s={settings} speaker={speaker.current!} />
+        <StandaloneScreen s={settings} speaker={speaker.current!} session={session} setSession={setSession} update={update} />
       )}
       {!!voiceNote && (
         <Pressable onPress={() => setVoiceNote("")}>
@@ -165,22 +179,44 @@ function Composer({ onSend, busy, placeholder }: { onSend: (t: string) => void; 
 
 /* ---------------- Standalone: Circe runs on the phone ---------------- */
 
-function StandaloneScreen({ s, speaker }: { s: Settings; speaker: Speaker }) {
+function StandaloneScreen({
+  s,
+  speaker,
+  session,
+  setSession,
+  update,
+}: {
+  s: Settings;
+  speaker: Speaker;
+  session: SessionSwitch | null;
+  setSession: (v: SessionSwitch | null) => void;
+  update: (p: Partial<Settings>) => void;
+}) {
   const [history, setHistory] = useState<Msg[]>([]);
   const [draft, setDraft] = useState<string | null>(null);
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState<{ text: string; details?: string; ok?: boolean } | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
+  const [status, setStatus] = useState("");
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteHidden, setNoteHidden] = useState(false);
   const handle = useRef<StreamHandle | null>(null);
   useEffect(() => {
     loadHistory().then(setHistory);
     return () => handle.current?.abort();
   }, []);
+  useEffect(() => {
+    // Warm the 24 h free-model cache so a fallback doesn't wait on the fetch.
+    if (s.autoFallback && isOpenRouter(s.baseUrl)) getFreeModels({ baseUrl: s.baseUrl }).catch(() => {});
+  }, [s.autoFallback, s.baseUrl]);
+  const active = session?.model ?? s.model;
 
   const send = async (text: string) => {
-    setErr("");
+    setErr(null);
+    setShowDetails(false);
     if (text.startsWith("/remember ")) {
       const notes = await loadNotes();
       await saveNotes([...notes, text.slice(10).trim()]);
-      setErr("✓ noted in memory");
+      setErr({ text: "✓ noted in memory", ok: true });
       return;
     }
     const apiKey = await loadApiKey(s.preset);
@@ -199,41 +235,87 @@ function StandaloneScreen({ s, speaker }: { s: Settings; speaker: Speaker }) {
     ];
     let acc = "";
     speaker.stop();
-    const sentences = new SentenceFeed((line) => speaker.say(line));
+    let sentences = new SentenceFeed((line) => speaker.say(line));
     setDraft("");
-    handle.current = chatStream({
-      baseUrl: s.baseUrl,
-      apiKey,
-      model: s.model,
-      messages,
-      onToken: (t) => {
-        acc += t;
-        const clean = stripThink(acc);
-        setDraft(clean);
-        if (s.tts) sentences.update(clean);
+    const primary = active;
+    let current: { abort: () => void } | null = null;
+    let stopped = false;
+    handle.current = {
+      abort: () => {
+        stopped = true;
+        current?.abort();
       },
-      onDone: (e) => {
-        handle.current = null;
-        setDraft(null);
-        const reply = stripThink(acc).trim();
-        if (s.tts && !e) sentences.flush(stripThink(acc));
-        if (e && !reply) {
-          setErr(e);
-          return;
-        }
-        if (!reply) return;
-        const done = [...next, { role: "assistant" as const, content: reply, ts: Date.now() }];
-        setHistory(done);
-        saveHistory(done);
+    };
+    // Resolved only if the primary fails. While on a session fallback, the user's default is a candidate again too.
+    const candidates = async () => {
+      const list = await resolveFallbackList(s);
+      return session && session.from !== primary ? [session.from, ...list] : list;
+    };
+    const result = await runChain({
+      primary,
+      fallbacks: candidates,
+      autoFallback: s.autoFallback,
+      isAborted: () => stopped,
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      onSwitch: (f, nextModel, isRetry) => {
+        // Discard any partial reply (and queued speech) from the failed attempt.
+        speaker.stop();
+        sentences = new SentenceFeed((line) => speaker.say(line));
+        acc = "";
+        setDraft("");
+        setStatus(
+          isRetry
+            ? `${shortModel(f.model)} ${kindWord(f.kind)}, retrying…`
+            : `${familyName(f.model)} ${kindWord(f.kind)}, trying ${shortModel(nextModel)}…`,
+        );
+      },
+      attempt: (model) => {
+        const a = chatAttempt({
+          baseUrl: s.baseUrl,
+          apiKey,
+          model,
+          messages,
+          onToken: (t) => {
+            acc += t;
+            const clean = stripThink(acc);
+            setDraft(clean);
+            if (s.tts) sentences.update(clean);
+          },
+        });
+        current = a;
+        return a.result;
       },
     });
+    handle.current = null;
+    setStatus("");
+    setDraft(null);
+    if (result.aborted) return;
+    const reply = stripThink(acc).trim();
+    if (result.ok) {
+      if (s.tts) sentences.flush(stripThink(acc));
+      if (result.model && result.model !== primary) {
+        const from = session?.from ?? s.model;
+        if (result.model === from) setSession(null);
+        else setSession({ model: result.model, from, note: switchNote(primary, result.model, result.failures[0]) });
+        setNoteHidden(false);
+        setNoteOpen(false);
+      }
+    } else {
+      const host = s.baseUrl.replace(/^https?:\/\//, "").split("/")[0];
+      setErr(friendlyError(primary, result.failures, host));
+    }
+    if (!reply) return;
+    const done = [...next, { role: "assistant" as const, content: reply, ts: Date.now() }];
+    setHistory(done);
+    saveHistory(done);
   };
 
   const data = draft !== null ? [...history, { role: "assistant" as const, content: draft || "…", ts: -1 }] : history;
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
       <Text style={st.sub}>
-        {s.preset} · {s.model}
+        {s.preset} · {active}
+        {session ? " (fallback)" : ""}
       </Text>
       <FlatList
         style={{ flex: 1 }}
@@ -251,13 +333,49 @@ function StandaloneScreen({ s, speaker }: { s: Settings; speaker: Speaker }) {
           );
         }}
       />
-      {!!err && <Text style={st.err}>{err}</Text>}
+      {!!status && <Text style={[st.hint, { paddingHorizontal: 12 }]}>⟳ {status}</Text>}
+      {session && !noteHidden && (
+        <View style={{ paddingHorizontal: 12 }}>
+          <Pressable onPress={() => setNoteOpen(!noteOpen)} accessibilityRole="button" accessibilityLabel={`${session.note}. Tap for options`}>
+            <Text style={st.hint}>↪ {session.note} · {noteOpen ? "hide options" : "tap for options"}</Text>
+          </Pressable>
+          {noteOpen && (
+            <View style={[st.row, { flexWrap: "wrap" }]}>
+              <Pressable onPress={() => setSession(null)}>
+                <Text style={st.link}>back to {shortModel(session.from)}</Text>
+              </Pressable>
+              <Pressable onPress={() => update({ model: session.model })}>
+                <Text style={st.link}>make {shortModel(session.model)} my default</Text>
+              </Pressable>
+              <Pressable onPress={() => setNoteHidden(true)}>
+                <Text style={st.link}>dismiss</Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      )}
+      {!!err && (
+        <View style={{ paddingHorizontal: 12 }}>
+          <Text style={err.ok ? [st.hint, { color: C.teal }] : st.errText}>{err.text}</Text>
+          {!!err.details && (
+            <Pressable onPress={() => setShowDetails(!showDetails)} accessibilityRole="button" accessibilityLabel="Show error details">
+              <Text style={st.hint}>{showDetails ? "▾ hide details" : "▸ details"}</Text>
+            </Pressable>
+          )}
+          {showDetails && !!err.details && (
+            <ScrollView style={{ maxHeight: 160 }} nestedScrollEnabled>
+              <Text selectable style={st.mono}>{err.details}</Text>
+            </ScrollView>
+          )}
+        </View>
+      )}
       <View style={[st.row, { paddingHorizontal: 12 }]}>
         <Pressable
           onPress={() => {
             speaker.stop();
             handle.current?.abort();
             setDraft(null);
+            setStatus("");
           }}
         >
           <Text style={st.link}>stop</Text>
@@ -462,7 +580,19 @@ function RemoteScreen({ s, speaker, update }: { s: Settings; speaker: Speaker; u
 
 /* ---------------- Settings ---------------- */
 
-function SettingsScreen({ s, update, speaker }: { s: Settings; update: (p: Partial<Settings>) => void; speaker: Speaker }) {
+function SettingsScreen({
+  s,
+  update,
+  speaker,
+  session,
+  setSession,
+}: {
+  s: Settings;
+  update: (p: Partial<Settings>) => void;
+  speaker: Speaker;
+  session: SessionSwitch | null;
+  setSession: (v: SessionSwitch | null) => void;
+}) {
   const [key, setKey] = useState("");
   const [keySaved, setKeySaved] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
@@ -517,6 +647,7 @@ function SettingsScreen({ s, update, speaker }: { s: Settings; update: (p: Parti
           <Text style={st.btnText}>{key.trim() ? "Save" : "Clear"}</Text>
         </Pressable>
       </View>
+      <FallbackSettings s={s} update={update} session={session} setSession={setSession} />
       <Field label="Your name" value={s.userName} onChange={(v) => update({ userName: v })} />
       <View style={[st.row, { justifyContent: "space-between", marginVertical: 8 }]}>
         <Text style={st.label}>Speak replies (Android TTS)</Text>
@@ -540,8 +671,104 @@ function SettingsScreen({ s, update, speaker }: { s: Settings; update: (p: Parti
         </View>
       ))}
       <Text style={st.hint}>Add notes from chat with “/remember …”.</Text>
-      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.3.0</Text>
+      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.3.1</Text>
     </ScrollView>
+  );
+}
+
+function FallbackSettings({
+  s,
+  update,
+  session,
+  setSession,
+}: {
+  s: Settings;
+  update: (p: Partial<Settings>) => void;
+  session: SessionSwitch | null;
+  setSession: (v: SessionSwitch | null) => void;
+}) {
+  const own = s.fallbackLists?.[s.preset] ?? "";
+  const [text, setText] = useState(own);
+  const [auto, setAuto] = useState<{ ids: string[]; source: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setText(own), [own, s.preset]);
+  const or = isOpenRouter(s.baseUrl);
+  useEffect(() => {
+    if (or) getFreeModels({ baseUrl: s.baseUrl }).then(setAuto);
+  }, [or, s.baseUrl]);
+  const save = (v: string) => update({ fallbackLists: { ...(s.fallbackLists ?? {}), [s.preset]: v } });
+  const ownList = parseModelList(own);
+  return (
+    <View>
+      <View style={[st.row, { justifyContent: "space-between", marginVertical: 8 }]}>
+        <Text style={[st.label, { flex: 1 }]}>Auto-fallback (switch models when one is busy or rate-limited)</Text>
+        <Switch value={s.autoFallback} onValueChange={(v) => update({ autoFallback: v })} thumbColor={s.autoFallback ? C.teal : C.dim} />
+      </View>
+      {session && (
+        <View style={st.card}>
+          <Text style={st.label}>This session: {shortModel(session.model)} ({session.note})</Text>
+          <View style={[st.row, { flexWrap: "wrap" }]}>
+            <Pressable onPress={() => setSession(null)}>
+              <Text style={st.link}>back to {shortModel(session.from)}</Text>
+            </Pressable>
+            <Pressable onPress={() => update({ model: session.model })}>
+              <Text style={st.link}>make it my default</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+      {s.autoFallback && (
+        <>
+          <Text style={st.label}>Fallback models for {s.preset} (one per line, tried top to bottom; other providers first)</Text>
+          <TextInput
+            style={[st.input, { minHeight: 90, textAlignVertical: "top" }]}
+            value={text}
+            onChangeText={setText}
+            onEndEditing={() => save(text)}
+            multiline
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder={or ? "empty = current free OpenRouter models (auto)" : "empty = retry once, no fallback"}
+            placeholderTextColor={C.dim}
+          />
+          <View style={[st.row, { flexWrap: "wrap" }]}>
+            {text !== own && (
+              <Pressable onPress={() => save(text)}>
+                <Text style={st.link}>save list</Text>
+              </Pressable>
+            )}
+            {!!own && (
+              <Pressable onPress={() => { setText(""); save(""); }}>
+                <Text style={st.link}>{or ? "use auto list" : "clear list"}</Text>
+              </Pressable>
+            )}
+            {or && (
+              <Pressable
+                onPress={async () => {
+                  setBusy(true);
+                  setAuto(await getFreeModels({ baseUrl: s.baseUrl, force: true }));
+                  setBusy(false);
+                }}
+              >
+                <Text style={st.link}>{busy ? "refreshing…" : "↻ refresh free list"}</Text>
+              </Pressable>
+            )}
+            {or && !!auto?.ids.length && (
+              <Pressable onPress={() => setText(auto.ids.join("\n"))}>
+                <Text style={st.link}>copy auto list to edit</Text>
+              </Pressable>
+            )}
+          </View>
+          {or && !ownList.length && auto && (
+            <Text style={st.hint}>
+              Auto ({auto.source === "static" ? "built-in list, fetch failed" : auto.source === "stale" ? "cached, refresh failed" : "OpenRouter, refreshed daily"}): {auto.ids.slice(0, 8).map(shortModel).join(", ")}
+              {auto.ids.length > 8 ? ` +${auto.ids.length - 8} more` : ""}
+            </Text>
+          )}
+          <Text style={st.hint}>On 429/502/503/504, a timeout or an overloaded error: retries once, then tries up to 5 fallbacks. A switch lasts for this session only.</Text>
+        </>
+      )}
+    </View>
   );
 }
 
@@ -662,6 +889,8 @@ const st = StyleSheet.create({
   btnSmall: { backgroundColor: C.teal, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6 },
   btnText: { color: C.bg, fontWeight: "700" },
   err: { color: C.danger, paddingHorizontal: 12 },
+  errText: { color: C.danger },
+  mono: { color: C.dim, fontSize: 11, fontFamily: Platform.OS === "android" ? "monospace" : "Menlo" },
   link: { color: C.purple, paddingVertical: 4, paddingRight: 8 },
   hint: { color: C.dim, fontSize: 12 },
   label: { color: C.text, fontSize: 13, marginBottom: 4 },

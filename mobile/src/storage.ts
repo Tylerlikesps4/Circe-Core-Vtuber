@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
+import { STATIC_FREE_FALLBACKS, parseModelList, pickFreeModels } from "./fallback";
 
 export type Mode = "remote" | "standalone";
 export interface Settings {
@@ -17,6 +18,8 @@ export interface Settings {
   pcVoice: boolean; // speak via the PC runtime's /tts neural voice
   pcVoiceName: string; // optional override, e.g. en-GB-SoniaNeural
   remoteSpeak: boolean; // Remote mode: play the runtime's speech on the phone
+  autoFallback: boolean; // Standalone: switch to another model when the current one is busy
+  fallbackLists: Record<string, string>; // per preset, one model id per line ("" = auto for OpenRouter)
 }
 export interface Msg {
   role: "user" | "assistant";
@@ -57,9 +60,11 @@ export const DEFAULT_SETTINGS: Settings = {
   pcVoice: false,
   pcVoiceName: "",
   remoteSpeak: false,
+  autoFallback: true,
+  fallbackLists: {},
 };
 
-const K = { settings: "circe.settings", history: "circe.history", notes: "circe.notes" };
+const K = { settings: "circe.settings", history: "circe.history", notes: "circe.notes", freeModels: "circe.freeModels" };
 
 async function getJson<T>(key: string, fallback: T): Promise<T> {
   try {
@@ -98,3 +103,48 @@ const keyName = (preset: string) => "circe_key_" + preset.replace(/[^A-Za-z0-9]/
 export const loadApiKey = async (preset: string) => (await SecureStore.getItemAsync(keyName(preset))) ?? "";
 export const saveApiKey = (preset: string, v: string) =>
   v ? SecureStore.setItemAsync(keyName(preset), v) : SecureStore.deleteItemAsync(keyName(preset));
+
+/* ---------------- model fallback list ---------------- */
+
+export const isOpenRouter = (baseUrl: string) => /openrouter\.ai/i.test(baseUrl);
+const FREE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Current free OpenRouter chat models (`:free`, >=128K context first), cached 24 h in AsyncStorage.
+ * Falls back to a stale cache, then to the built-in static list, when the fetch fails.
+ */
+export async function getFreeModels(opts: { baseUrl?: string; force?: boolean } = {}): Promise<{ ids: string[]; source: "cache" | "live" | "stale" | "static"; ts?: number }> {
+  let cached: { ts: number; ids: string[] } | null = null;
+  try {
+    const raw = await AsyncStorage.getItem(K.freeModels);
+    if (raw) cached = JSON.parse(raw);
+  } catch {
+    cached = null;
+  }
+  if (!opts.force && cached?.ids?.length && Date.now() - cached.ts < FREE_TTL_MS) return { ids: cached.ids, source: "cache", ts: cached.ts };
+  try {
+    const base = (opts.baseUrl && isOpenRouter(opts.baseUrl) ? opts.baseUrl : "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 8000);
+    const res = await fetch(base + "/models", { signal: ctl.signal });
+    clearTimeout(t);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const ids = pickFreeModels(await res.json());
+    if (!ids.length) throw new Error("no free models");
+    const entry = { ts: Date.now(), ids };
+    AsyncStorage.setItem(K.freeModels, JSON.stringify(entry)).catch(() => {});
+    return { ids, source: "live", ts: entry.ts };
+  } catch {
+    if (cached?.ids?.length) return { ids: cached.ids, source: "stale", ts: cached.ts };
+    return { ids: STATIC_FREE_FALLBACKS, source: "static" };
+  }
+}
+
+/** Fallback candidates for the current preset: the user's list, else (OpenRouter only) the free list. */
+export async function resolveFallbackList(s: Settings): Promise<string[]> {
+  if (!s.autoFallback) return [];
+  const own = parseModelList(s.fallbackLists?.[s.preset]);
+  if (own.length) return own;
+  if (isOpenRouter(s.baseUrl)) return (await getFreeModels({ baseUrl: s.baseUrl })).ids;
+  return [];
+}

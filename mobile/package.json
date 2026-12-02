@@ -1,13 +1,14 @@
 {
   "name": "circe-mobile",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "main": "index.ts",
   "scripts": {
     "sync-persona": "node scripts/sync-persona.mjs",
     "start": "expo start",
     "android": "expo run:android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:fallback": "node scripts/test-fallback.mjs"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "1.23.1",

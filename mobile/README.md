@@ -1,4 +1,27 @@
-# Circe-Core Android (v0.3.0)
+# Circe-Core Android (v0.3.1)
+
+## v0.3.1 — model fallback (Standalone)
+
+- **Auto-retry + fallback**: on HTTP 429/502/503/504, a timeout (45 s with no bytes), or an
+  OpenRouter error body with code 429/5xx (also when it arrives inside an HTTP 200 or mid-stream),
+  Circe retries the same model once after a short backoff (`Retry-After` honored, capped at 3 s),
+  then tries up to 5 fallback models once each, models from a different provider first. A plain
+  network error (phone offline, PC unreachable) is retried once but not fallen back. 401/402/403
+  stop immediately; a 400/404 from a fallback just skips to the next one. Gives up after ~2 min.
+- **Fallback list**: OpenRouter uses the current free chat models from `/api/v1/models`
+  (`:free`, ≥128K context first, known-good Gemma/Nemotron/ERNIE models first), cached 24 h;
+  if the fetch fails, a built-in list (gemma-4-31b-it, gemma-4-26b-a4b-it, nemotron-3.5-super-vl,
+  nemotron-3.5-lightning, ernie-5.5-flash-preview). Other presets (Ollama, OpenAI, Groq) only
+  retry unless you enter a list. **Settings → Standalone brain → Auto-fallback** (on by default)
+  and a per-preset text list (one model id per line, top to bottom).
+- **Sticky for the session**: when a fallback answers, a small note appears above the composer
+  ("↪ switched to gemma-4-31b-it (Nemotron overloaded)"). Tap it to go back to your default or
+  make the new model your default; Settings shows the same. The saved default model never changes
+  on its own, and changing model/preset in Settings ends the switch.
+- **Friendly errors**: e.g. "Nvidia's free model is overloaded. Tried 5 others, all busy. Try again
+  in a minute." with a **▸ details** expander holding the raw responses.
+- Tests: `npm run test:fallback` (Node ≥ 22.18, pure logic in `src/fallback.ts`).
+- versionCode 4.
 
 ## v0.3.0 — runtime status
 
