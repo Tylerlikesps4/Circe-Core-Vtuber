@@ -2,13 +2,13 @@
   "expo": {
     "name": "Circe-Core",
     "slug": "circe-core",
-    "version": "0.3.1",
+    "version": "0.3.2",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#0b0714",
     "android": {
       "package": "com.tylerlikesps4.circecore",
-      "versionCode": 4,
+      "versionCode": 5,
       "backgroundColor": "#0b0714"
     },
     "plugins": [

@@ -1,4 +1,23 @@
-# Circe-Core Android (v0.3.1)
+# Circe-Core Android (v0.3.2)
+
+## v0.3.2 — chat display fixes (Standalone + Remote feed)
+
+- **Stage directions**: `*actions*` are shown as one italic line above the reply, joined with ", "
+  and deduped ("*nods, smugs, tilts head*"), instead of being glued together
+  ("nodsnodssmugstilts head…"). Replies whose asterisks are misaligned (no spaces around them, a
+  missing opening `*`) are re-read so speech goes back into the sentence and only real stage
+  directions become actions.
+- **Whole-sentence chips**: each purple chip (`<emotion> · <text>`) is a full sentence: segments
+  break only at `. ! ? …` followed by a space/end, or at an explicit `[emotion]` tag; never at a
+  stream chunk, an em dash or a line break. Fragments under 25 characters merge into a neighbour.
+  The emotion comes from the action or tag in/just before that sentence. TTS speaks the same
+  segments, one queue item each.
+- **No control tokens**: `/REMEMBERED.`-style tokens and echoed slash commands (`/remember …`) are
+  stripped from the card, the Remote feed and TTS, and from earlier replies sent back to the model.
+  `/remember` is now case-insensitive and accepts `/remember: …`, so it is saved locally instead of
+  being sent to the model (which is what produced the echo).
+- Pure logic in `src/render.ts`; tests: `npm run test:render` (or `npm test` for both suites, Node ≥ 22.18).
+- versionCode 5.
 
 ## v0.3.1 — model fallback (Standalone)
 
@@ -62,7 +81,7 @@ Expo + React Native companion app with two modes:
   her full reply pipeline), `POST /chat` (viewer-style chat), and `POST /cue` (fire an expression).
 - **Standalone** – Circe runs on the phone with the bundled `SYSTEM_PROMPT.md` persona against any
   OpenAI-compatible endpoint (presets: PC Ollama over LAN, OpenRouter, OpenAI, Groq). Streaming replies,
-  on-device chat history, `/remember …` memory notes, Android TTS, and `*marker*` cues shown as mood chips.
+  on-device chat history, `/remember …` memory notes, Android TTS, stage directions shown as an action line and each sentence as an `<emotion> · <text>` chip.
 
 API keys are stored in `expo-secure-store` only. Cleartext HTTP is allowed for LAN hosts.
 

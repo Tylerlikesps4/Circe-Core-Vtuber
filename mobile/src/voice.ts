@@ -4,7 +4,7 @@
 // PC failure falls back to the phone voice (PC is skipped for 30s after).
 import * as Speech from "expo-speech";
 import { Audio } from "expo-av";
-import { parseReply } from "./expression";
+import { spokenText, SegmentFeed } from "./render";
 
 export interface VoiceSettings {
   voiceId: string; // expo-speech identifier ("" = system default)
@@ -71,9 +71,9 @@ export class Speaker {
     this.host = host;
   }
 
-  /** Queue one sentence (markers/asides are stripped). */
+  /** Queue one sentence (stage directions and control tokens like "/REMEMBERED." are stripped). */
   say(raw: string) {
-    const text = parseReply(raw).speech.trim();
+    const text = spokenText(raw).trim();
     if (!/[A-Za-z0-9]/.test(text)) return;
     const item: Item = { text };
     if (this.usePc()) item.sound = this.loadPc(text);
@@ -155,29 +155,24 @@ export class Speaker {
   }
 }
 
-/** Incremental sentence splitter over a growing (think-stripped) text. */
+/**
+ * Incremental speech feed over a growing (think-stripped) raw reply. Same segmentation as the chat
+ * card (src/render.ts): a segment ends only at . ! ? … followed by more text (never at a stream
+ * chunk, an em dash or a line break), short fragments wait for the next sentence, *actions* and
+ * control tokens are never spoken. Each finished segment is queued once, in order.
+ */
 export class SentenceFeed {
-  private spoken = 0;
-  constructor(private emit: (s: string) => void) {}
+  private feed: SegmentFeed;
+  constructor(emit: (s: string, emotion: string) => void) {
+    this.feed = new SegmentFeed(emit);
+  }
   update(full: string) {
-    const rest = full.slice(this.spoken);
-    const re = /[^.!?…\n]*[.!?…]+["')\]]*(\s+|$)|[^\n]*\n/g;
-    let m: RegExpExecArray | null;
-    let used = 0;
-    while ((m = re.exec(rest)) && m[0].length) {
-      // only accept terminators followed by whitespace (sentence really ended)
-      if (!/\s$/.test(m[0])) break;
-      used = re.lastIndex;
-      if (m[0].trim()) this.emit(m[0].trim());
-    }
-    this.spoken += used;
+    this.feed.update(full);
   }
   flush(full: string) {
-    const tail = full.slice(this.spoken).trim();
-    this.spoken = full.length;
-    if (tail) this.emit(tail);
+    this.feed.flush(full);
   }
   reset() {
-    this.spoken = 0;
+    this.feed.reset();
   }
 }

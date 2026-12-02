@@ -1,6 +1,6 @@
 {
   "name": "circe-mobile",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -8,7 +8,9 @@
     "start": "expo start",
     "android": "expo run:android",
     "typecheck": "tsc --noEmit",
-    "test:fallback": "node scripts/test-fallback.mjs"
+    "test:fallback": "node scripts/test-fallback.mjs",
+    "test:render": "node scripts/test-render.mjs",
+    "test": "node --test scripts/test-fallback.mjs scripts/test-render.mjs"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "1.23.1",

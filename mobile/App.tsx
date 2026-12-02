@@ -17,7 +17,8 @@ import Slider from "@react-native-community/slider";
 import { Speaker, SentenceFeed, PhoneVoice, listVoices, pickDefaultVoice } from "./src/voice";
 import { C } from "./src/theme";
 import { RuntimeScreen } from "./src/RuntimeScreen";
-import { parseReply, stripThink, Cue } from "./src/expression";
+import { stripThink } from "./src/expression";
+import { renderReply, displayLine, spokenText, stripControl, parseRemember, Segment } from "./src/render";
 import { SYSTEM_PROMPT } from "./src/persona";
 import { chatAttempt, postJson, sseRequest, StreamHandle } from "./src/net";
 import { friendlyError, runChain, shortModel, switchNote, familyName, kindWord, parseModelList } from "./src/fallback";
@@ -138,13 +139,25 @@ function Seg({ label, on, onPress, a11y }: { label: string; on: boolean; onPress
   );
 }
 
-function Chips({ cues }: { cues: Cue[] }) {
-  if (!cues.length) return null;
+/** A Circe reply: one line of stage directions, then one purple chip per sentence segment. */
+function ReplyCard({ content, partial }: { content: string; partial?: boolean }) {
+  const r = renderReply(content, { partial });
+  if (!r.actionLine && !r.segments.length) return <Text style={st.text}>…</Text>;
   return (
-    <View style={[st.row, { flexWrap: "wrap", marginTop: 4 }]}>
-      {cues.map((c, i) => (
+    <View>
+      {!!r.actionLine && <Text style={st.action}>*{r.actionLine}*</Text>}
+      <SegmentChips segments={r.segments} />
+    </View>
+  );
+}
+
+function SegmentChips({ segments }: { segments: Segment[] }) {
+  if (!segments.length) return null;
+  return (
+    <View style={{ marginTop: 4, gap: 4, alignItems: "flex-start" }}>
+      {segments.map((c, i) => (
         <Text key={i} style={st.chip}>
-          {c.mood} · {c.marker}
+          {c.emotion} · {c.text}
         </Text>
       ))}
     </View>
@@ -213,9 +226,16 @@ function StandaloneScreen({
   const send = async (text: string) => {
     setErr(null);
     setShowDetails(false);
-    if (text.startsWith("/remember ")) {
+    // "/remember …" never goes to the model (case-insensitive, "/remember: …" too; Android may
+    // capitalise it). Sending it used to make the model echo "/REMEMBERED." into the reply.
+    const note = parseRemember(text);
+    if (note !== null) {
+      if (!note) {
+        setErr({ text: "Type the note after /remember, e.g. /remember Anu likes jasmine tea" });
+        return;
+      }
       const notes = await loadNotes();
-      await saveNotes([...notes, text.slice(10).trim()]);
+      await saveNotes([...notes, note]);
       setErr({ text: "✓ noted in memory", ok: true });
       return;
     }
@@ -231,7 +251,8 @@ function StandaloneScreen({
       `\n\nYou are chatting one-on-one with ${s.userName} on their phone.`;
     const messages = [
       { role: "system", content: system },
-      ...next.slice(-20).map((m) => ({ role: m.role, content: m.content })),
+      // Strip control-token echoes from earlier replies so the model doesn't keep imitating them.
+      ...next.slice(-20).map((m) => ({ role: m.role, content: m.role === "assistant" ? stripControl(m.content).trim() : m.content })),
     ];
     let acc = "";
     speaker.stop();
@@ -324,11 +345,9 @@ function StandaloneScreen({
         inverted
         keyExtractor={(m, i) => `${m.ts}-${i}`}
         renderItem={({ item }) => {
-          const parsed = item.role === "assistant" ? parseReply(item.content) : null;
           return (
             <View style={[st.bubble, item.role === "user" ? st.userBubble : st.circeBubble]}>
-              <Text style={st.text}>{parsed ? parsed.speech || item.content : item.content}</Text>
-              {parsed && <Chips cues={parsed.cues} />}
+              {item.role === "assistant" ? <ReplyCard content={item.content} partial={item.ts === -1} /> : <Text style={st.text}>{item.content}</Text>}
             </View>
           );
         }}
@@ -409,7 +428,7 @@ function describe(ev: any): string {
     case "chat":
       return `${ev.user}: ${ev.message}`;
     case "speech":
-      return `Circe: ${ev.text}`;
+      return `Circe: ${displayLine(String(ev.display ?? ev.text ?? ""))}`;
     case "expression":
       return `✧ ${ev.marker} → ${ev.expression} (${ev.mood})`;
     case "metrics":
@@ -454,6 +473,7 @@ function RemoteScreen({ s, speaker, update }: { s: Settings; speaker: Speaker; u
             ev.type === "tts" &&
             speakRef.current &&
             typeof ev.text === "string" &&
+            !!spokenText(ev.text) &&
             (typeof ev.ts !== "number" || Math.abs(Date.now() - ev.ts) < 20_000)
           )
             speaker.say(ev.text);
@@ -671,7 +691,7 @@ function SettingsScreen({
         </View>
       ))}
       <Text style={st.hint}>Add notes from chat with “/remember …”.</Text>
-      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.3.1</Text>
+      <Text style={[st.hint, { marginTop: 24 }]}>Circe-Core mobile v0.3.2</Text>
     </ScrollView>
   );
 }
@@ -880,7 +900,8 @@ const st = StyleSheet.create({
   userBubble: { alignSelf: "flex-end", backgroundColor: C.panel2, borderWidth: 1, borderColor: C.border },
   circeBubble: { alignSelf: "flex-start", backgroundColor: C.panel, borderWidth: 1, borderColor: C.teal },
   text: { color: C.text, fontSize: 15 },
-  chip: { color: C.bg, backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2, fontSize: 11, overflow: "hidden" },
+  chip: { color: C.bg, backgroundColor: C.purple, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3, fontSize: 13, overflow: "hidden" },
+  action: { color: C.dim, fontStyle: "italic", fontSize: 13, marginBottom: 2 },
   chipText: { color: C.teal, fontSize: 12 },
   cueBtn: { borderWidth: 1, borderColor: C.teal, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6, marginRight: 6, height: 32 },
   composer: { flexDirection: "row", padding: 10, gap: 8, alignItems: "center" },
